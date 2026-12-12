@@ -1512,7 +1512,8 @@ static esp_err_t anima_get(httpd_req_t *req)
             else                              mode_ov = 2;        // on   -> hybrid
         }
     }
-    bool en = !(lang[0] == 'i' && lang[1] == 't');   // English floor for the handler's own text (es/fr/de -> English); the LLM reply uses the real code
+    bool en = !(lang[0] == 'i' && lang[1] == 't');   // English floor for the handler's own text (fr/de -> English); the LLM reply uses the real code
+    bool es = (lang[0] == 'e' && lang[1] == 's');   // Ruta A: Spanish handler texts (system values below)
 
     // Low-heap guard (see NUCLEO_TLS_MIN_BLOCK/_FREE): when SRAM is too tight for a safe
     // TLS handshake, force this turn OFFLINE so a doomed online attempt can't OOM the web server.
@@ -1637,25 +1638,28 @@ static esp_err_t anima_get(httpd_req_t *req)
     // Resolve a live SYSTEM value into the reply template's {value} placeholder (localized).
     char reply[1100];  // capabilities/agenda answers are long; a code snippet from the online model longer
     if (r.action == ANIMA_ACT_SYSTEM) {
-        char value[640]; snprintf(value, sizeof(value), "%s", en ? "unavailable" : "non disponibile");
+        char value[640]; snprintf(value, sizeof(value), "%s", es ? "no disponible" : en ? "unavailable" : "non disponibile");
         if (!strcmp(r.arg, "time")) {
             time_t now = time(NULL); struct tm *tm = localtime(&now);
-            if (tm && now > 1672531200) nucleo_tts_speak_time(value, (int)sizeof(value), tm->tm_hour, tm->tm_min, en ? "en" : "it");
-            else snprintf(value, sizeof(value), "%s", en ? "I don't know the time: the clock isn't set" : "Non conosco l'ora: l'orologio non e' impostato");
+            if (tm && now > 1672531200) nucleo_tts_speak_time(value, (int)sizeof(value), tm->tm_hour, tm->tm_min, lang);
+            else snprintf(value, sizeof(value), "%s", es ? "No conozco la hora: el reloj no está ajustado" : en ? "I don't know the time: the clock isn't set" : "Non conosco l'ora: l'orologio non e' impostato");
         } else if (!strcmp(r.arg, "storage")) {
             nucleo_storage_refresh();
             const nucleo_storage_info_t *st = nucleo_storage_info();
             if (st->mounted)
-                snprintf(value, sizeof(value), en ? "%.1f GB free of %.1f GB" : "%.1f GB liberi su %.1f GB",
+                snprintf(value, sizeof(value), es ? "%.1f GB libres de %.1f GB" : en ? "%.1f GB free of %.1f GB" : "%.1f GB liberi su %.1f GB",
                          st->free_bytes / 1e9, st->total_bytes / 1e9);
         } else if (!strcmp(r.arg, "date") || !strcmp(r.arg, "year") || !strcmp(r.arg, "season")) {
             // Computed-from-state: derive date/year/season from the (NTP-synced) RTC. Always exact.
             static const char *WD_IT[] = {"domenica","lunedi","martedi","mercoledi","giovedi","venerdi","sabato"};
             static const char *WD_EN[] = {"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
+            static const char *WD_ES[] = {"domingo","lunes","martes","miércoles","jueves","viernes","sábado"};   // Ruta A
             static const char *MO_IT[] = {"gennaio","febbraio","marzo","aprile","maggio","giugno","luglio","agosto","settembre","ottobre","novembre","dicembre"};
             static const char *MO_EN[] = {"January","February","March","April","May","June","July","August","September","October","November","December"};
+            static const char *MO_ES[] = {"enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"};
             static const char *SE_IT[] = {"inverno","primavera","estate","autunno"};
             static const char *SE_EN[] = {"winter","spring","summer","autumn"};
+            static const char *SE_ES[] = {"invierno","primavera","verano","otoño"};   // Ruta A
             time_t now = time(NULL); struct tm *tm = localtime(&now);
             if (tm) {
                 int y = tm->tm_year + 1900, mo = tm->tm_mon, wd = tm->tm_wday, d = tm->tm_mday;
@@ -1668,16 +1672,17 @@ static esp_err_t anima_get(httpd_req_t *req)
                           : ((mo == 5 && d >= 21) || mo == 6 || mo == 7 || (mo == 8 && d <= 22)) ? 2   // summer
                           : ((mo == 8 && d >= 23) || mo == 9 || mo == 10 || (mo == 11 && d <= 20)) ? 3 // autumn
                           : 0;                                                                          // winter
-                    snprintf(value, sizeof(value), "%s", en ? SE_EN[s] : SE_IT[s]);
+                    snprintf(value, sizeof(value), "%s", es ? SE_ES[s] : en ? SE_EN[s] : SE_IT[s]);
                 } else {  // date
-                    if (en) snprintf(value, sizeof(value), "Today is %s, %s %d %d", WD_EN[wd], MO_EN[mo], d, y);
-                    else    snprintf(value, sizeof(value), "Oggi e %s %d %s %d", WD_IT[wd], d, MO_IT[mo], y);
+                    if (es)      snprintf(value, sizeof(value), "Hoy es %s, %s %d %d", WD_ES[wd], MO_ES[mo], d, y);
+                    else if (en) snprintf(value, sizeof(value), "Today is %s, %s %d %d", WD_EN[wd], MO_EN[mo], d, y);
+                    else         snprintf(value, sizeof(value), "Oggi e %s %d %s %d", WD_IT[wd], d, MO_IT[mo], y);
                 }
             }
         } else if (!strcmp(r.arg, "agenda")) {
             // Read today's appointments from the OS calendar (/system/config/calendar.json,
             // { events: { "YYYY-MM-DD": [ {time,text,id} ] } }) and filter by the RTC date.
-            snprintf(value, sizeof(value), en ? "you have no events today" : "oggi non hai impegni");
+            snprintf(value, sizeof(value), es ? "hoy no tienes eventos" : en ? "you have no events today" : "oggi non hai impegni");
             time_t now = time(NULL); struct tm *tm = localtime(&now);
             FILE *f = tm ? fopen(NUCLEO_SD_MOUNT "/system/config/calendar.json", "rb") : NULL;
             if (f) {
@@ -1700,8 +1705,9 @@ static esp_err_t anima_get(httpd_req_t *req)
                             if (list[0] && strlen(list) + strlen(one) + 3 < sizeof(list)) strncat(list, "; ", sizeof(list) - strlen(list) - 1);
                             if (strlen(list) + strlen(one) + 1 < sizeof(list)) strncat(list, one, sizeof(list) - strlen(list) - 1);
                         }
-                        if (en) snprintf(value, sizeof(value), "you have %d today: %s", cnt, list);
-                        else    snprintf(value, sizeof(value), "oggi hai %d %s: %s", cnt, cnt == 1 ? "impegno" : "impegni", list);
+                        if (es)      snprintf(value, sizeof(value), "hoy tienes %d %s: %s", cnt, cnt == 1 ? "evento" : "eventos", list);
+                        else if (en) snprintf(value, sizeof(value), "you have %d today: %s", cnt, list);
+                        else         snprintf(value, sizeof(value), "oggi hai %d %s: %s", cnt, cnt == 1 ? "impegno" : "impegni", list);
                     }
                     if (root) cJSON_Delete(root);
                 }
@@ -1716,7 +1722,9 @@ static esp_err_t anima_get(httpd_req_t *req)
                 if (applist[0] && strlen(applist) + strlen(nm) + 3 < sizeof(applist)) strncat(applist, ", ", sizeof(applist) - strlen(applist) - 1);
                 if (strlen(applist) + strlen(nm) + 1 < sizeof(applist)) { strncat(applist, nm, sizeof(applist) - strlen(applist) - 1); shown++; }
             }
-            if (en) snprintf(value, sizeof(value),
+            if (es) snprintf(value, sizeof(value),
+                "Puedo abrir tus %d aplicaciones (%s...), decirte la hora/fecha/estación/espacio/batería, dar el tiempo online de una ciudad, gestionar el calendario (añadir recordatorios y leer los de hoy), resolver matemáticas/física/geometría/vectores y la ley de Ohm, convertir unidades, escribir fórmulas de hoja de cálculo, crear archivos y responder sobre NucleoOS, C, electrónica y cultura general. Corrijo las faltas de ortografía y, si un tema es a la vez un dato y una habilidad, te pregunto cuál quieres.", n, applist);
+            else if (en) snprintf(value, sizeof(value),
                 "I can open your %d apps (%s...), tell time/date/season/space/battery, give a city's weather online, manage your calendar (add reminders, read today's), solve math/physics/geometry/vectors and Ohm's law, convert units, write spreadsheet formulas, create files, and answer about NucleoOS, C, electronics and general topics. I fix typos and, when a topic is both a fact and a skill, I ask which you mean.", n, applist);
             else snprintf(value, sizeof(value),
                 "Posso aprire le tue %d app (%s...), darti ora/data/stagione/spazio/batteria, il meteo online di una citta, gestire il calendario (aggiungo promemoria e leggo gli impegni), risolvere matematica/fisica/geometria/vettori e la legge di Ohm, fare conversioni, scrivere formule per il foglio di calcolo, creare file, e rispondere su NucleoOS, C, elettronica e cultura generale. Correggo i refusi e, se un argomento e sia nozione sia skill, ti chiedo quale intendi.", n, applist);
@@ -1724,22 +1732,22 @@ static esp_err_t anima_get(httpd_req_t *req)
             // Live Wi-Fi state (the same source as /api/status): mode + SSID + IP.
             const char *mode = nucleo_setup_mode(), *ssid = nucleo_setup_ssid(), *ip = nucleo_setup_ip();
             if (mode && !strcmp(mode, "ap"))
-                snprintf(value, sizeof(value), en ? "I'm a Wi-Fi hotspot \"%s\", IP %s" : "Sono un hotspot Wi-Fi \"%s\", IP %s", ssid, ip);
+                snprintf(value, sizeof(value), es ? "Soy un punto de acceso Wi-Fi \"%s\", IP %s" : en ? "I'm a Wi-Fi hotspot \"%s\", IP %s" : "Sono un hotspot Wi-Fi \"%s\", IP %s", ssid, ip);
             else if (ssid && ssid[0])
-                snprintf(value, sizeof(value), en ? "connected to \"%s\", IP %s" : "connesso a \"%s\", IP %s", ssid, ip);
+                snprintf(value, sizeof(value), es ? "conectado a \"%s\", IP %s" : en ? "connected to \"%s\", IP %s" : "connesso a \"%s\", IP %s", ssid, ip);
             else
-                snprintf(value, sizeof(value), en ? "not connected" : "non connesso");
+                snprintf(value, sizeof(value), es ? "sin conexión" : en ? "not connected" : "non connesso");
         } else if (!strcmp(r.arg, "ram")) {
             // Free heap right now (MALLOC_CAP_DEFAULT), in KB — the live RAM headroom.
             unsigned kb = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_DEFAULT) / 1024);
-            snprintf(value, sizeof(value), en ? "%u KB of RAM free" : "%u KB di RAM liberi", kb);
+            snprintf(value, sizeof(value), es ? "%u KB de RAM libres" : en ? "%u KB of RAM free" : "%u KB di RAM liberi", kb);
         } else if (!strcmp(r.arg, "version")) {
             const esp_app_desc_t *d = esp_app_get_description();
             snprintf(value, sizeof(value), "NucleoOS %s", d ? d->version : "?");
         } else if (!strcmp(r.arg, "uptime")) {
             long s = (long)(esp_timer_get_time() / 1000000);
             int dd = (int)(s / 86400), hh = (int)((s % 86400) / 3600), mm = (int)((s % 3600) / 60);
-            if (dd)      snprintf(value, sizeof(value), en ? "%dd %dh" : "%dg %dh", dd, hh);
+            if (dd)      snprintf(value, sizeof(value), es ? "%dd %dh" : en ? "%dd %dh" : "%dg %dh", dd, hh);
             else if (hh) snprintf(value, sizeof(value), "%dh %dm", hh, mm);
             else         snprintf(value, sizeof(value), "%dm", mm);
         }

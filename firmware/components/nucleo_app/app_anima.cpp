@@ -317,6 +317,7 @@ enum { OM_OFF = 0, OM_ON = 1, OM_ONLY = 2 };
 static int  s_omode = OM_ON;
 static bool s_big   = true;                       // chat text size: true = FreeSans (Grande), false = Font2 (Compatto)
 static bool s_en    = false;                      // mirror of the OS language (nucleo_i18n_is_en), refreshed by load_settings
+static bool s_es    = false;                      // Ruta A: Spanish mirror (nucleo_i18n_is_es), for ES replies in this app
 // TAB opens a full-screen tabbed MENU over the chat — the exact persistent tab-bar + carousel
 // pattern the Music/Video apps use (draw_tabbar + draw_set_row). The chat is the base; the menu is
 // a modal overlay (not a page in a ring). RIGHT cycles tabs; UP/DOWN walk the rows of the live tab;
@@ -708,6 +709,7 @@ static void load_settings(void)
         }
     }
     s_en = !nucleo_i18n_is_it();  // ANIMA speaks the OS language; English floor for es/fr/de (the file's legacy "lang" key is only written back)
+    s_es = nucleo_i18n_is_es();   // Ruta A: Spanish replies where an ES string exists (engine receives the real OS lang verbatim)
     apply_online_mode();
 }
 
@@ -719,7 +721,7 @@ static void save_settings(void)
     if (!f) return;
     const char *om = s_omode == OM_OFF ? "off" : s_omode == OM_ONLY ? "only" : "on";
     fprintf(f, "{\"online\":\"%s\",\"big\":%s,\"lang\":\"%s\"}\n",
-            om, s_big ? "true" : "false", s_en ? "en" : "it");
+            om, s_big ? "true" : "false", nucleo_i18n_lang());   // verbatim OS lang (Ruta A; was en/it floor)
     fclose(f);
 }
 
@@ -814,12 +816,13 @@ static void load_chat(void)
         struct stat st;
         if (stat(CHAT_PATH, &st) == 0) {
             struct tm *tm = localtime(&st.st_mtime);
-            if (tm) snprintf(sep, sizeof sep, s_en ? "-- session %02d/%02d %02d:%02d --"
+            if (tm) snprintf(sep, sizeof sep, s_es ? "-- sesión %02d/%02d %02d:%02d --"
+                                                    : s_en ? "-- session %02d/%02d %02d:%02d --"
                                                     : "-- ripresa %02d/%02d %02d:%02d --",
                              tm->tm_mday, tm->tm_mon + 1, tm->tm_hour, tm->tm_min);
-            else    snprintf(sep, sizeof sep, s_en ? "-- restored --" : "-- ripresa --");
+            else    snprintf(sep, sizeof sep, s_es ? "-- restaurado --" : s_en ? "-- restored --" : "-- ripresa --");
         } else {
-            snprintf(sep, sizeof sep, s_en ? "-- restored --" : "-- ripresa --");
+            snprintf(sep, sizeof sep, s_es ? "-- restaurado --" : s_en ? "-- restored --" : "-- ripresa --");
         }
         // Free slot before the logical head: (mhead - mcount - 1) % MSG_MAX
         int slot = (s_mhead - s_mcount - 1 + MSG_MAX * 2) % MSG_MAX;
@@ -951,7 +954,7 @@ static void speak_result(const anima_result_t &r, bool en)
     // "media-player" id, which isn't covered -> "leggila") and the operation's OUTCOME (-> a "Fatto" confirmation). Nothing here,
     // so the voice doesn't double up or read an id out loud as if it were speech.
     if (r.action == ANIMA_ACT_LAUNCH || r.action == ANIMA_ACT_TOOL) return;
-    const char *lang = en ? "en" : "it";
+    const char *lang = nucleo_i18n_lang();   // Ruta A: speak in the OS language (es pack when es)
     bool knowledge = r.tier == ANIMA_TIER_FACT || r.tier == ANIMA_TIER_STITCH || r.tier == ANIMA_TIER_REMOTE;
     if (knowledge) {
         if (!nucleo_tts_enabled()) return;   // voice off -> skip the whole loop (no useless WAV-plan attempts)
@@ -1068,6 +1071,8 @@ static const char *WD3_IT[] = { "dom", "lun", "mar", "mer", "gio", "ven", "sab" 
 static const char *MO3_IT[] = { "gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic" };
 static const char *WD3_EN[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 static const char *MO3_EN[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+static const char *WD3_ES[] = { "dom", "lun", "mar", "mié", "jue", "vie", "sáb" };   // Ruta A
+static const char *MO3_ES[] = { "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic" };
 
 // Parse calendar.json (NULL: missing, empty, over the cap, OOM or corrupt). *had_data = the file exists
 // with content — the writer uses it to fail closed instead of overwriting a calendar it could not read.
@@ -1114,8 +1119,8 @@ static void cal_refresh(bool force)
     if (!force && S->cal_ok && S->cal_size == sz && S->cal_mtime == mt && S->cal_en == s_en && !strcmp(S->cal_key, key)) return;
     S->cal_ok = true; S->cal_size = sz; S->cal_mtime = mt; S->cal_en = s_en;
     snprintf(S->cal_key, sizeof S->cal_key, "%s", key);
-    snprintf(S->today_hdr, sizeof S->today_hdr, s_en ? "Today, %s %d %s" : "Oggi, %s %d %s",
-             (s_en ? WD3_EN : WD3_IT)[t.tm_wday], t.tm_mday, (s_en ? MO3_EN : MO3_IT)[t.tm_mon]);
+    snprintf(S->today_hdr, sizeof S->today_hdr, s_es ? "Hoy, %s %d %s" : s_en ? "Today, %s %d %s" : "Oggi, %s %d %s",
+             (s_es ? WD3_ES : s_en ? WD3_EN : WD3_IT)[t.tm_wday], t.tm_mday, (s_es ? MO3_ES : s_en ? MO3_EN : MO3_IT)[t.tm_mon]);
     s_today_n = s_today_count = 0; S->agenda_n = 0; S->agenda[0] = 0; S->cal_next[0] = 0;
     cJSON *root = exists ? cal_load(nullptr) : nullptr;
     cJSON *evs = root ? cJSON_GetObjectItem(root, "events") : nullptr;
@@ -1186,61 +1191,67 @@ static void load_today(void) { cal_refresh(false); }
 // voice would say the letters) -> same text on screen and in speech.
 static void fill_system_value(const char *arg, char *out, size_t n, bool en)
 {
-    snprintf(out, n, en ? "not available" : "non disponibile");
+    bool es = nucleo_i18n_is_es();   // Ruta A
+    snprintf(out, n, es ? "no disponible" : en ? "not available" : "non disponibile");
     time_t now = time(NULL); struct tm *tm = localtime(&now);
     if (!strcmp(arg, "time")) {
-        if (tm && now > 1672531200) nucleo_tts_speak_time(out, (int)n, tm->tm_hour, tm->tm_min, en ? "en" : "it");
-        else                        snprintf(out, n, en ? "I don't know the time: the clock isn't set" : "Non conosco l'ora: l'orologio non e' impostato");
+        if (tm && now > 1672531200) nucleo_tts_speak_time(out, (int)n, tm->tm_hour, tm->tm_min, nucleo_i18n_lang());
+        else                        snprintf(out, n, es ? "No conozco la hora: el reloj no está ajustado" : en ? "I don't know the time: the clock isn't set" : "Non conosco l'ora: l'orologio non e' impostato");
     } else if (!strcmp(arg, "storage")) {
         nucleo_storage_refresh();
         const nucleo_storage_info_t *st = nucleo_storage_info();
-        if (st->mounted) snprintf(out, n, en ? "%.1f GB free of %.1f GB" : "%.1f GB liberi su %.1f GB", st->free_bytes / 1e9, st->total_bytes / 1e9);
+        if (st->mounted) snprintf(out, n, es ? "%.1f GB libres de %.1f GB" : en ? "%.1f GB free of %.1f GB" : "%.1f GB liberi su %.1f GB", st->free_bytes / 1e9, st->total_bytes / 1e9);
     } else if (!strcmp(arg, "date") && tm) {
         static const char *WD_IT[] = {"domenica","lunedi","martedi","mercoledi","giovedi","venerdi","sabato"};
         static const char *MO_IT[] = {"gennaio","febbraio","marzo","aprile","maggio","giugno","luglio","agosto","settembre","ottobre","novembre","dicembre"};
         static const char *WD_EN[] = {"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
         static const char *MO_EN[] = {"January","February","March","April","May","June","July","August","September","October","November","December"};
-        if (en) snprintf(out, n, "Today is %s %d %s %d", WD_EN[tm->tm_wday], tm->tm_mday, MO_EN[tm->tm_mon], tm->tm_year + 1900);
-        else    snprintf(out, n, "Oggi e %s %d %s %d", WD_IT[tm->tm_wday], tm->tm_mday, MO_IT[tm->tm_mon], tm->tm_year + 1900);
+        static const char *WD_ES[] = {"domingo","lunes","martes","miércoles","jueves","viernes","sábado"};
+        static const char *MO_ES[] = {"enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"};
+        if (es)      snprintf(out, n, "Hoy es %s %d %s %d", WD_ES[tm->tm_wday], tm->tm_mday, MO_ES[tm->tm_mon], tm->tm_year + 1900);
+        else if (en) snprintf(out, n, "Today is %s %d %s %d", WD_EN[tm->tm_wday], tm->tm_mday, MO_EN[tm->tm_mon], tm->tm_year + 1900);
+        else         snprintf(out, n, "Oggi e %s %d %s %d", WD_IT[tm->tm_wday], tm->tm_mday, MO_IT[tm->tm_mon], tm->tm_year + 1900);
     } else if (!strcmp(arg, "year") && tm) {
         snprintf(out, n, "%d", tm->tm_year + 1900);
     } else if (!strcmp(arg, "season") && tm) {
         static const char *SE_IT[] = {"inverno","primavera","estate","autunno"};   // astronomical, N. hemisphere
         static const char *SE_EN[] = {"winter","spring","summer","autumn"};
+        static const char *SE_ES[] = {"invierno","primavera","verano","otoño"};   // Ruta A
         int mo = tm->tm_mon, dy = tm->tm_mday;
         int s = ((mo == 2 && dy >= 20) || mo == 3 || mo == 4 || (mo == 5 && dy <= 20)) ? 1
               : ((mo == 5 && dy >= 21) || mo == 6 || mo == 7 || (mo == 8 && dy <= 22)) ? 2
               : ((mo == 8 && dy >= 23) || mo == 9 || mo == 10 || (mo == 11 && dy <= 20)) ? 3 : 0;
-        snprintf(out, n, "%s", en ? SE_EN[s] : SE_IT[s]);
+        snprintf(out, n, "%s", es ? SE_ES[s] : en ? SE_EN[s] : SE_IT[s]);
     } else if (!strcmp(arg, "version")) {
         const esp_app_desc_t *desc = esp_app_get_description();
         snprintf(out, n, "NucleoOS %s", desc ? desc->version : "?");
     } else if (!strcmp(arg, "uptime")) {
         long s = (long)(esp_timer_get_time() / 1000000);
         int dd = (int)(s / 86400), hh = (int)((s % 86400) / 3600), mm = (int)((s % 3600) / 60);
-        if (dd)      snprintf(out, n, en ? "%d days and %d hours"    : "%d giorni e %d ore",  dd, hh);
-        else if (hh) snprintf(out, n, en ? "%d hours and %d minutes" : "%d ore e %d minuti",  hh, mm);
-        else         snprintf(out, n, en ? "%d minutes"             : "%d minuti", mm);
+        if (dd)      snprintf(out, n, es ? "%d días y %d horas" : en ? "%d days and %d hours"    : "%d giorni e %d ore",  dd, hh);
+        else if (hh) snprintf(out, n, es ? "%d horas y %d minutos" : en ? "%d hours and %d minutes" : "%d ore e %d minuti",  hh, mm);
+        else         snprintf(out, n, es ? "%d minutos" : en ? "%d minutes"             : "%d minuti", mm);
     } else if (!strcmp(arg, "ram")) {
-        snprintf(out, n, en ? "%u KB of RAM free" : "%u KB di RAM liberi", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_DEFAULT) / 1024));
+        snprintf(out, n, es ? "%u KB de RAM libres" : en ? "%u KB of RAM free" : "%u KB di RAM liberi", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_DEFAULT) / 1024));
     } else if (!strcmp(arg, "network")) {
         const char *mode = nucleo_setup_mode(), *ssid = nucleo_setup_ssid(), *ip = nucleo_setup_ip();
-        if (mode && !strcmp(mode, "ap")) snprintf(out, n, en ? "I'm a Wi-Fi hotspot \"%s\", IP %s" : "Sono un hotspot Wi-Fi \"%s\", IP %s", ssid, ip);
-        else if (ssid && ssid[0])        snprintf(out, n, en ? "connected to \"%s\", IP %s" : "connesso a \"%s\", IP %s", ssid, ip);
-        else                             snprintf(out, n, en ? "not connected" : "non connesso");
+        if (mode && !strcmp(mode, "ap")) snprintf(out, n, es ? "Soy un punto de acceso Wi-Fi \"%s\", IP %s" : en ? "I'm a Wi-Fi hotspot \"%s\", IP %s" : "Sono un hotspot Wi-Fi \"%s\", IP %s", ssid, ip);
+        else if (ssid && ssid[0])        snprintf(out, n, es ? "conectado a \"%s\", IP %s" : en ? "connected to \"%s\", IP %s" : "connesso a \"%s\", IP %s", ssid, ip);
+        else                             snprintf(out, n, es ? "sin conexión" : en ? "not connected" : "non connesso");
     } else if (!strcmp(arg, "capabilities")) {
         // Capabilities advertises only what ANIMA Solo can actually fulfil: device readouts, Wi-Fi/network,
         // weather, calendar, the solvers, conversions, spreadsheet formulas, the built-in file editor,
         // knowledge — and opening a device app (offered as "Enter = open X", then a reboot into the full OS).
-        snprintf(out, n, en ? "I can give you time/date/space/RAM/battery, your Wi-Fi/network status, the weather of a city, the time in a world city, manage the calendar, set timers and alarms, work out the weekday of a date, days until a holiday, days in a month or age from a birth year, solve math/physics/geometry/vectors/Ohm, conversions, spreadsheet formulas, create and edit files, open the device's apps, and answer about NucleoOS/C/electronics"
+        snprintf(out, n, es ? "Puedo darte la hora/fecha/espacio/RAM/batería, el estado de tu Wi-Fi/red, el tiempo de una ciudad, la hora en una ciudad del mundo, gestionar el calendario, poner temporizadores y alarmas, calcular el día de la semana de una fecha, los días hasta una fiesta, los días de un mes o la edad desde un año de nacimiento, resolver matemáticas/física/geometría/vectores/ley de Ohm, conversiones, fórmulas de hoja de cálculo, crear y editar archivos, abrir las aplicaciones del dispositivo y responder sobre NucleoOS/C/electrónica"
+                            : en ? "I can give you time/date/space/RAM/battery, your Wi-Fi/network status, the weather of a city, the time in a world city, manage the calendar, set timers and alarms, work out the weekday of a date, days until a holiday, days in a month or age from a birth year, solve math/physics/geometry/vectors/Ohm, conversions, spreadsheet formulas, create and edit files, open the device's apps, and answer about NucleoOS/C/electronics"
                             : "Posso darti ora/data/spazio/RAM/batteria, lo stato del Wi-Fi/rete, il meteo di una citta, l'ora in una citta del mondo, gestire il calendario, impostare timer e sveglie, calcolare il giorno della settimana di una data, i giorni a una festa o in un mese, l'età da un anno di nascita, risolvere matematica/fisica/geometria/vettori/Ohm, conversioni, formule del foglio di calcolo, creare e modificare file, aprire le app del device, e rispondere su NucleoOS/C/elettronica");
     } else if (!strcmp(arg, "agenda") && tm) {
-        snprintf(out, n, en ? "you have no events today" : "oggi non hai impegni");
+        snprintf(out, n, es ? "hoy no tienes eventos" : en ? "you have no events today" : "oggi non hai impegni");
         cal_refresh(false);                              // cached parse: re-read only if the file / day changed
         int c = s_ses->agenda_n;
         if (c > 0)
-            snprintf(out, n, en ? "today you have %d %s: %s" : "oggi hai %d %s: %s",
-                     c, en ? (c == 1 ? "event" : "events") : (c == 1 ? "impegno" : "impegni"), s_ses->agenda);
+            snprintf(out, n, es ? "hoy tienes %d %s: %s" : en ? "today you have %d %s: %s" : "oggi hai %d %s: %s",
+                     c, es ? (c == 1 ? "evento" : "eventos") : en ? (c == 1 ? "event" : "events") : (c == 1 ? "impegno" : "impegni"), s_ses->agenda);
     }
 }
 
@@ -1298,8 +1309,8 @@ static bool apply_event(const char *spec, char *reply, size_t rcap)
         // is already using the SD -> if that write contends/blocks, the mutex stays taken forever and
         // every task using the bus (httpd included) blocks = TOTAL device FREEZE. The reminder must ONLY
         // write the file. (The web path in nucleo_httpd.c still publishes the event, a client may be there.)
-        if (tm[0]) snprintf(reply, rcap, s_en ? "Added \"%s\" on %s at %s." : "Aggiunto \"%s\" il %s alle %s.", text, date, tm);
-        else       snprintf(reply, rcap, s_en ? "Added \"%s\" on %s."       : "Aggiunto \"%s\" il %s.",       text, date);
+        if (tm[0]) snprintf(reply, rcap, s_es ? "Añadido \"%s\" el %s a las %s." : s_en ? "Added \"%s\" on %s at %s." : "Aggiunto \"%s\" il %s alle %s.", text, date, tm);
+        else       snprintf(reply, rcap, s_es ? "Añadido \"%s\" el %s." : s_en ? "Added \"%s\" on %s."       : "Aggiunto \"%s\" il %s.",       text, date);
     }
     return ok;
 }
@@ -1406,7 +1417,7 @@ static void code_outbox_show(void)             // what Code did for the last job
         *o = 0;
     }
     char t[560];
-    if (js[0]) snprintf(t, sizeof t, s_en ? "Code: %s\nEnter = open %s" : "Code: %s\nInvio = apri %s", b, js);
+    if (js[0]) snprintf(t, sizeof t, s_es ? "Código: %s\nIntro = abrir %s" : s_en ? "Code: %s\nEnter = open %s" : "Code: %s\nInvio = apri %s", b, js);
     else snprintf(t, sizeof t, "Code: %s", b);
     push_anima(t, ACC);                            // as an answer of ANIMA's, in Code's own words
     if (js[0] && code_installed()) {
@@ -1609,7 +1620,7 @@ static void present_result(int ms)
     if (s_ses->res.action == ANIMA_ACT_TOOL) {
         if (_tool_write) ESP_LOGW(ATAG, "TOOL %s SPEAK start largest=%u", s_ses->res.intent,
             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT));
-        nucleo_tts_say_or(reply, tool_ok ? (s_en ? "Done" : "Fatto") : (s_en ? "Error" : "Errore"), s_en ? "en" : "it");
+        nucleo_tts_say_or(reply, tool_ok ? (s_es ? "Hecho" : s_en ? "Done" : "Fatto") : (s_es ? "Error" : s_en ? "Error" : "Errore"), nucleo_i18n_lang());
         if (_tool_write) ESP_LOGW(ATAG, "TOOL %s SPEAK done", s_ses->res.intent);
     }
 
@@ -3662,14 +3673,14 @@ static void put_badge(int top)
     char a[24] = "", b[8] = ""; unsigned short ca = AMBER;
     if (s_busy) {
         static const char *dots[] = { "", ".", "..", "..." };
-        snprintf(a, sizeof a, "%s%s", s_en ? "thinking" : "pensa", dots[s_spin & 3]); ca = GRN;
+        snprintf(a, sizeof a, "%s%s", s_es ? "pensando" : s_en ? "thinking" : "pensa", dots[s_spin & 3]); ca = GRN;
     } else {
         time_t now = time(NULL); struct tm *tm = localtime(&now);
         const bool clk = tm && now > 1672531200;                // pre-NTP: no clock/date yet
         int p, n;
         if (answer_pos(chat_avail(), &p, &n)) { snprintf(a, sizeof a, "%d/%d", p, n); ca = ACC; }
-        else if (clk) snprintf(a, sizeof a, "%s %d %s", (s_en ? WD3_EN : WD3_IT)[tm->tm_wday], tm->tm_mday,
-                               (s_en ? MO3_EN : MO3_IT)[tm->tm_mon]);
+        else if (clk) snprintf(a, sizeof a, "%s %d %s", (s_es ? WD3_ES : s_en ? WD3_EN : WD3_IT)[tm->tm_wday], tm->tm_mday,
+                               (s_es ? MO3_ES : s_en ? MO3_EN : MO3_IT)[tm->tm_mon]);
         if (clk) snprintf(b, sizeof b, "%02d:%02d", tm->tm_hour, tm->tm_min);
     }
     if (lg()) {                                                 // two screens: one Font2 cluster left of the menu button
@@ -4257,8 +4268,9 @@ static void draw_companion(void)
                 if (clk) {
                     static const char *const WDL_IT[7] = { "domenica", "lunedi", "martedi", "mercoledi", "giovedi", "venerdi", "sabato" };
                     static const char *const WDL_EN[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
-                    snprintf(wd, sizeof wd, "%s", (s_en ? WDL_EN : WDL_IT)[tm->tm_wday]);
-                    snprintf(dm, sizeof dm, "%d %s", tm->tm_mday, (s_en ? MO3_EN : MO3_IT)[tm->tm_mon]);
+                    static const char *const WDL_ES[7] = { "domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado" };   // Ruta A
+                    snprintf(wd, sizeof wd, "%s", (s_es ? WDL_ES : s_en ? WDL_EN : WDL_IT)[tm->tm_wday]);
+                    snprintf(dm, sizeof dm, "%d %s", tm->tm_mday, (s_es ? MO3_ES : s_en ? MO3_EN : MO3_IT)[tm->tm_mon]);
                 }
                 box_text(152, CMP_TOP, AW - 152, 22, 156, CMP_TOP + 5, wd, MUTED, BG);
                 box_text(152, CMP_TOP + 22, AW - 152, 24, 156, CMP_TOP + 25, dm, ACC, BG);
@@ -4266,7 +4278,7 @@ static void draw_companion(void)
                 G.fillRect(0, CMP_TOP + 50, 8, 2, BG); G.drawFastHLine(8, CMP_TOP + 51, AW - 16, LINE);
                 G.fillRect(8, CMP_TOP + 50, AW - 16, 1, BG); G.fillRect(AW - 8, CMP_TOP + 50, 8, 2, BG);
                 char rm[80];
-                snprintf(rm, sizeof rm, "%s", s_ses->complics[0] ? s_ses->complics : (s_en ? "No reminders" : "Nessun promemoria"));
+                snprintf(rm, sizeof rm, "%s", s_ses->complics[0] ? s_ses->complics : (s_es ? "Sin recordatorios" : s_en ? "No reminders" : "Nessun promemoria"));
                 fit_w(rm, AW - 16);
                 box_text(0, CMP_TOP + 52, AW, 22, 8, CMP_TOP + 55, rm, s_ses->complics[0] ? AMBER : DIM, BG);
                 // The last answer's opening words, a line of it.
