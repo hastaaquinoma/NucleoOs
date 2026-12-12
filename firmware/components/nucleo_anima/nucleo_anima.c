@@ -2924,10 +2924,10 @@ static bool s_mem_only;   // nucleo_anima_init_memory(): only the personal-memor
 
 esp_err_t nucleo_anima_init(const char *lang)
 {
-    // Phase 0: only the embedded Italian command table. Future: load /sd/data/anima/
-    // commands.<lang>.json to override/extend, and the L1 pack for retrieval.
-    if (lang && strcmp(lang, "it") != 0)
-        ESP_LOGW(TAG, "lang '%s' not bundled yet; using 'it'", lang);
+    // L0 packs bundled: it + en + es (Ruta A). Other OS languages (fr/de/...) use the
+    // English floor offline; the L1 pack selection falls back to the Italian pack.
+    if (lang && strcmp(lang, "it") != 0 && strcmp(lang, "en") != 0 && strcmp(lang, "es") != 0)
+        ESP_LOGW(TAG, "lang '%s' has no offline pack; English floor (LLM paths keep the real code)", lang);
     s_ready = true;
     s_mem_only = false;
     ESP_LOGI(TAG, "L0 ready (%d intents)", (int)(sizeof(INTENTS) / sizeof(INTENTS[0])));
