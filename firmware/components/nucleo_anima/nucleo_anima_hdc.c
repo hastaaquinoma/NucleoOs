@@ -409,6 +409,8 @@ static bool kg_detect(const char *nf, kg_det_t *det) {
     if (kg_after(det, nf, "capitale dello ", DIR_INV, "capital")) return true;
     if (kg_after(det, nf, "capitale della ", DIR_INV, "capital")) return true;
     if (kg_after(det, nf, "capital of ",   DIR_INV, "capital")) return true;
+    if (kg_after(det, nf, "capital de ",   DIR_INV, "capital")) return true;   // ES (Ruta A)
+    if (kg_after(det, nf, "capital del ",  DIR_INV, "capital")) return true;
     // --- TRANSITIVE location: "in che continente e lione" / "dove si trova lione" -> located_in chain
     if (kg_after(det, nf, "in che continente ", DIR_TRANS, "located_in") ||
         kg_after(det, nf, "in quale continente ", DIR_TRANS, "located_in") ||
@@ -418,7 +420,13 @@ static bool kg_detect(const char *nf, kg_det_t *det) {
         kg_after(det, nf, "in quale stato ", DIR_TRANS, "located_in") ||
         kg_after(det, nf, "dove si trova ",  DIR_TRANS, "located_in") ||
         kg_after(det, nf, "what continent ", DIR_TRANS, "located_in") ||
-        kg_after(det, nf, "where is ",       DIR_TRANS, "located_in")) {
+        kg_after(det, nf, "where is ",       DIR_TRANS, "located_in") ||
+        kg_after(det, nf, "en que continente ", DIR_TRANS, "located_in") ||   // ES (Ruta A)
+        kg_after(det, nf, "en cual continente ", DIR_TRANS, "located_in") ||
+        kg_after(det, nf, "en que pais ",    DIR_TRANS, "located_in") ||
+        kg_after(det, nf, "en que estado ",  DIR_TRANS, "located_in") ||
+        kg_after(det, nf, "donde esta ",     DIR_TRANS, "located_in") ||
+        kg_after(det, nf, "donde se encuentra ", DIR_TRANS, "located_in")) {
         // the transitive triggers can swallow a leading "e "/"si trova " — strip a residual connector.
         if (!strncmp(det->name, "e ", 2)) memmove(det->name, det->name + 2, strlen(det->name + 2) + 1);
         if (!strncmp(det->name, "si trova ", 9)) memmove(det->name, det->name + 9, strlen(det->name + 9) + 1);
@@ -449,6 +457,14 @@ static bool kg_detect(const char *nf, kg_det_t *det) {
             if (det->name[0] && strlen(det->name) >= 2) return true;
         }
     }
+    // ES born/died: "cuando nacio X" / "fecha de nacimiento de X" / "murio" (folded nf)
+    if (strstr(nf, "nacio") || strstr(nf, "nacimiento")) {
+        if (kg_after(det, nf, "nacio ",     DIR_FWD, "born") ||
+            kg_after(det, nf, "nacimiento de ", DIR_FWD, "born")) return true;
+    }
+    if (strstr(nf, "murio")) {
+        if (kg_after(det, nf, "murio ", DIR_FWD, "died")) return true;
+    }
     if (strstr(nf, "morto") || strstr(nf, "morta")) {
         if (kg_after(det, nf, "morto ", DIR_FWD, "died") ||
             kg_after(det, nf, "morta ", DIR_FWD, "died")) return true;
@@ -457,6 +473,8 @@ static bool kg_detect(const char *nf, kg_det_t *det) {
     if (kg_after(det, nf, "autore di ",  DIR_FWD, "author")) return true;
     if (kg_after(det, nf, "autore ",     DIR_FWD, "author")) return true;
     if (kg_after(det, nf, "who wrote ",  DIR_FWD, "author")) return true;
+    if (kg_after(det, nf, "quien escribio ", DIR_FWD, "author")) return true;   // ES (Ruta A)
+    if (kg_after(det, nf, "autor de ",  DIR_FWD, "author")) return true;
     // FORWARD nationality / country-of-origin. Edge "country" (subject -> country value) is in
     // mind.it.jsonl; the FWD read (DIR_FWD) returns the stored value. Edge-grounded: a subject with no
     // country edge falls to the honesty gate (ans.idx<0) and ABSTAINS, so "da dove viene la luce" cannot
@@ -468,7 +486,11 @@ static bool kg_detect(const char *nf, kg_det_t *det) {
         kg_after(det, nf, "da dove viene ",         DIR_FWD, "country") ||
         kg_after(det, nf, "nazionalita di ",        DIR_FWD, "country") ||
         kg_after(det, nf, "what nationality is ",   DIR_FWD, "country") ||
-        kg_after(det, nf, "what nationality was ",  DIR_FWD, "country")) return true;
+        kg_after(det, nf, "what nationality was ",  DIR_FWD, "country") ||
+        kg_after(det, nf, "de que pais es ",        DIR_FWD, "country") ||   // ES (Ruta A)
+        kg_after(det, nf, "de que nacionalidad es ", DIR_FWD, "country") ||
+        kg_after(det, nf, "nacionalidad de ",       DIR_FWD, "country") ||
+        kg_after(det, nf, "de donde viene ",        DIR_FWD, "country")) return true;
     // forward "capitale di X" is the INVERSE direction (handled above); a bare "X capitale_di Y" forward
     // is not a natural question, so we don't synthesize one.
     return false;
@@ -612,6 +634,7 @@ bool nucleo_anima_hdc_reason(const char *query, const char *lang, anima_result_t
     if (!kg_detect(nf, &det)) return false;            // not a fact question -> skip cheaply
 
     bool en = lang && (lang[0] == 'e' || lang[0] == 'E');
+    bool es = lang && (lang[0] | 0x20) == 'e' && (lang[1] | 0x20) == 's';   // Ruta A
 
     // Allocate the int8 scratch the HDC primitives need (freed before every return below).
     g_simcnt = malloc((size_t)HDC_D * sizeof(int8_t));
@@ -635,11 +658,12 @@ bool nucleo_anima_hdc_reason(const char *query, const char *lang, anima_result_t
         kg_shortname(g->ambig[1], a1, sizeof a1);
         char dreply[256];
         if (g->ambig_n == 2)
-            snprintf(dreply, sizeof dreply, en ? "Did you mean %s or %s?" : "Intendi %s o %s?", a0, a1);
+            snprintf(dreply, sizeof dreply, es ? "¿Quisiste decir %s o %s?" : en ? "Did you mean %s or %s?" : "Intendi %s o %s?", a0, a1);
         else {
             kg_shortname(g->ambig[2], a2, sizeof a2);
             snprintf(dreply, sizeof dreply,
-                en ? "There are several entries for \"%s\" (%s, %s, %s\xE2\x80\xA6). Please be more specific."
+                es ? "Hay varias entradas para \"%s\" (%s, %s, %s\xE2\x80\xA6). Sé más preciso."
+                   : en ? "There are several entries for \"%s\" (%s, %s, %s\xE2\x80\xA6). Please be more specific."
                    : "Ci sono pi\xC3\xB9 voci per \"%s\" (%s, %s, %s\xE2\x80\xA6). Sii pi\xC3\xB9 preciso.",
                 det.name, a0, a1, a2);
         }
@@ -695,17 +719,17 @@ bool nucleo_anima_hdc_reason(const char *query, const char *lang, anima_result_t
     {
         const char *who = g->label[subj][0] ? g->label[subj] : g->name[subj];
         if (det.dir == DIR_INV)
-            snprintf(reply, sizeof reply, en ? "%s is the capital of %s." : "%s e la capitale di %s.", ansname, who);
+            snprintf(reply, sizeof reply, es ? "%s es la capital de %s." : en ? "%s is the capital of %s." : "%s e la capitale di %s.", ansname, who);
         else if (det.dir == DIR_TRANS)
-            snprintf(reply, sizeof reply, en ? "%s is in %s." : "%s si trova in %s.", who, ansname);
+            snprintf(reply, sizeof reply, es ? "%s está en %s." : en ? "%s is in %s." : "%s si trova in %s.", who, ansname);
         else if (!strcmp(det.rel, "born"))
-            snprintf(reply, sizeof reply, en ? "%s was born on %s." : "%s e nato/a il %s.", who, ansname);
+            snprintf(reply, sizeof reply, es ? "%s nació el %s." : en ? "%s was born on %s." : "%s e nato/a il %s.", who, ansname);
         else if (!strcmp(det.rel, "died"))
-            snprintf(reply, sizeof reply, en ? "%s died on %s." : "%s e morto/a il %s.", who, ansname);
+            snprintf(reply, sizeof reply, es ? "%s murió el %s." : en ? "%s died on %s." : "%s e morto/a il %s.", who, ansname);
         else if (!strcmp(det.rel, "author"))
-            snprintf(reply, sizeof reply, en ? "%s was written by %s." : "%s e stato scritto da %s.", who, ansname);
+            snprintf(reply, sizeof reply, es ? "%s fue escrito por %s." : en ? "%s was written by %s." : "%s e stato scritto da %s.", who, ansname);
         else if (!strcmp(det.rel, "country"))
-            snprintf(reply, sizeof reply, en ? "%s is from %s." : "%s e di %s.", who, ansname);
+            snprintf(reply, sizeof reply, es ? "%s es de %s." : en ? "%s is from %s." : "%s e di %s.", who, ansname);
         else
             snprintf(reply, sizeof reply, "%s: %s.", who, ansname);
     }
@@ -728,6 +752,8 @@ bool nucleo_anima_hdc_reason(const char *query, const char *lang, anima_result_t
             "nazionalita","nazione","nationality","viene","provenienza",   // nationality/country-of-origin question words
             "provincia","citta","city","nato","nata","nascita","born","morto","morta","died","autore",
             "author","scritto","wrote","trova","where","when","what","mondo","world",
+            "cual","cuando","cuanto","cuanta","donde","como","quien","nacio","nacimiento","murio",
+            "escribio","esta","encuentra","pais","continente","nacionalidad","autor","fecha",
             // articles / prepositions (structural glue, never a restrictive entity)
             "dello","della","delle","degli","dell","nella","nello","sulla","sullo","questo","quella", NULL };
         for (const char *p = nf; *p; ) {
@@ -883,8 +909,8 @@ static void comb_cap(char *s) {
 
 // Strip a leading article/preposition from an extracted entity (ASCII subset of cleanEnt's regex).
 static void comb_strip_art(char *s) {
-    static const char *art[] = { "il ", "lo ", "la ", "l ", "i ", "gli ", "le ",
-                                 "un ", "uno ", "una ", NULL };
+    static const char *art[] = { "las ", "los ", "il ", "lo ", "la ", "l ", "i ", "gli ", "le ",
+                                 "un ", "uno ", "una ", "el ", NULL };   // +ES articles (Ruta A)
     for (int i = 0; art[i]; i++) {
         size_t l = strlen(art[i]);
         if (!strncmp(s, art[i], l)) { memmove(s, s + l, strlen(s + l) + 1); return; }
@@ -906,6 +932,7 @@ static const char *comb_demonym(const char *d) {
     if (!strncmp(d, "american", 8)) return "america";  // americano / american
     if (!strncmp(d, "african", 7))  return "africa";   // africano / african
     if (!strncmp(d, "oceanian", 8)) return "oceania";  // oceaniano / oceanian
+    if (!strncmp(d, "oceanic", 7))  return "oceania";  // oceanico (ES)
     return NULL;
 }
 
@@ -943,6 +970,12 @@ static bool comb_parse(const char *nf, comb_q_t *p) {
     else if (!strncmp(s, "who was born first ", 19)) rest = s + 19, p->op = OP_OLDER;
     else if (!strncmp(s, "who is younger ", 15))     rest = s + 15, p->op = OP_YOUNGER;
     else if (!strncmp(s, "who was born later ", 19)) rest = s + 19, p->op = OP_YOUNGER;
+    else if (!strncmp(s, "quien nacio antes ", 18))   rest = s + 18, p->op = OP_OLDER;
+    else if (!strncmp(s, "quien es el mayor ", 18))   rest = s + 18, p->op = OP_OLDER;
+    else if (!strncmp(s, "quien es mayor ", 15))      rest = s + 15, p->op = OP_OLDER;
+    else if (!strncmp(s, "quien nacio despues ", 20)) rest = s + 20, p->op = OP_YOUNGER;
+    else if (!strncmp(s, "quien es el menor ", 18))   rest = s + 18, p->op = OP_YOUNGER;
+    else if (!strncmp(s, "quien es menor ", 15))      rest = s + 15, p->op = OP_YOUNGER;
     else rest = NULL;
     if (rest) {
         if (*rest == ',') rest++;
@@ -950,18 +983,20 @@ static bool comb_parse(const char *nf, comb_q_t *p) {
         if (!strncmp(rest, "tra ", 4)) rest += 4;        // "chi e piu vecchio TRA A E B" (natural Italian)
         else if (!strncmp(rest, "fra ", 4)) rest += 4;
         else if (!strncmp(rest, "between ", 8)) rest += 8;   // "who is older BETWEEN A AND B" (EN)
+        else if (!strncmp(rest, "entre ", 6)) rest += 6;     // ES: quien es mayor ENTRE A y B (Ruta A)
         // operands joined by " o "/" or " (A o B) OR " ed "/" and "/" e " (tra A e B)
         if (comb_split(rest, " o ",   p->a, sizeof p->a, p->b, sizeof p->b) ||
             comb_split(rest, " or ",  p->a, sizeof p->a, p->b, sizeof p->b) ||
             comb_split(rest, " ed ",  p->a, sizeof p->a, p->b, sizeof p->b) ||
             comb_split(rest, " and ", p->a, sizeof p->a, p->b, sizeof p->b) ||
+            comb_split(rest, " y ",   p->a, sizeof p->a, p->b, sizeof p->b) ||   // ES (Ruta A)
             comb_split(rest, " e ",   p->a, sizeof p->a, p->b, sizeof p->b)) return true;
         p->op = OP_NONE;
     }
 
     // --- "quanti anni [passano|ci sono] tra|fra|separano|dividono|intercorrono [la nascita di] A e[d] B"
-    if ((rest = strstr(s, "quanti anni")) || (rest = strstr(s, "how many years"))) {
-        static const char *seps[] = { " tra ", " fra ", " between ", " separano ", " dividono ", " intercorrono ", NULL };
+    if ((rest = strstr(s, "quanti anni")) || (rest = strstr(s, "how many years")) || (rest = strstr(s, "cuantos anos"))) {
+        static const char *seps[] = { " tra ", " fra ", " between ", " separano ", " dividono ", " intercorrono ", " entre ", NULL };
         const char *mid = NULL; size_t seplen = 0;
         for (int i = 0; seps[i]; i++) { const char *m = strstr(rest, seps[i]); if (m) { mid = m + strlen(seps[i]); seplen = strlen(seps[i]); break; } }
         (void)seplen;
@@ -969,13 +1004,19 @@ static bool comb_parse(const char *nf, comb_q_t *p) {
             while (*mid == ' ') mid++;
             if (!strncmp(mid, "la nascita di ", 14)) mid += 14;
             else if (!strncmp(mid, "the birth of ", 13)) mid += 13;
+            else if (!strncmp(mid, "el nacimiento de ", 17)) mid += 17;        // ES (Ruta A)
+            else if (!strncmp(mid, "la fecha de nacimiento de ", 26)) mid += 26;
+            else if (!strncmp(mid, "a ", 2)) mid += 2;                          // ES: separan a A de B
             // operands joined by " ed "/" and " (preferred) or " e "
             char tmp[256]; snprintf(tmp, sizeof tmp, "%s", mid);
             if (comb_split(tmp, " ed ",  p->a, sizeof p->a, p->b, sizeof p->b) ||
                 comb_split(tmp, " and ", p->a, sizeof p->a, p->b, sizeof p->b) ||
+                comb_split(tmp, " y ",   p->a, sizeof p->a, p->b, sizeof p->b) ||   // ES (Ruta A)
+                comb_split(tmp, " de ",  p->a, sizeof p->a, p->b, sizeof p->b) ||   // ES: separan a A de B
                 comb_split(tmp, " e ",   p->a, sizeof p->a, p->b, sizeof p->b)) {
                 // a possible "quella di " / "la nascita di " prefix on B
                 if (!strncmp(p->b, "quella di ", 10)) { memmove(p->b, p->b + 10, strlen(p->b + 10) + 1); comb_strip_art(p->b); }
+                if (!strncmp(p->b, "el nacimiento de ", 17)) { memmove(p->b, p->b + 17, strlen(p->b + 17) + 1); comb_strip_art(p->b); }
                 if (!strncmp(p->b, "la nascita di ", 14)) { memmove(p->b, p->b + 14, strlen(p->b + 14) + 1); comb_strip_art(p->b); }
                 p->op = OP_DIFF;
                 return true;
@@ -987,7 +1028,7 @@ static bool comb_parse(const char *nf, comb_q_t *p) {
     {
         static const char *dem[] = { "europeo","europea","asiatico","asiatica","americano","americana",
                                      "africano","africana","oceaniano","oceaniana",
-                                     "european","asian","american","african","oceanian", NULL };
+                                     "european","asian","american","african","oceanian", "oceanico", "oceanica", NULL };   // ES demonyms (Ruta A);
         for (int i = 0; dem[i]; i++) {
             char needle[24]; snprintf(needle, sizeof needle, " %s", dem[i]);
             const char *d = strstr(s, needle);
@@ -996,13 +1037,13 @@ static bool comb_parse(const char *nf, comb_q_t *p) {
             // subject: IT statement "X era <dem>" (subject BEFORE the copula) OR EN/IT question
             // "was/is/were/are X <dem>" (subject BETWEEN a LEADING copula and the demonym).
             const char *a_start = s, *a_end = d;
-            static const char *qlead[] = { "was ", "is ", "were ", "are ", NULL };
+            static const char *qlead[] = { "was ", "is ", "were ", "are ", "era ", "es ", NULL };
             bool isq = false;
             for (int j = 0; qlead[j]; j++) { size_t l = strlen(qlead[j]); if (!strncmp(s, qlead[j], l)) { a_start = s + l; isq = true; break; } }
             if (!isq) {
                 const char *cop = NULL;
-                const char *cands[2] = { strstr(s, " era "), strstr(s, " e ") };
-                for (int j = 0; j < 2; j++) if (cands[j] && cands[j] < d && (!cop || cands[j] > cop)) cop = cands[j];
+                const char *cands[3] = { strstr(s, " era "), strstr(s, " e "), strstr(s, " es ") };   // +ES
+                for (int j = 0; j < 3; j++) if (cands[j] && cands[j] < d && (!cop || cands[j] > cop)) cop = cands[j];
                 if (!cop) continue;
                 a_end = cop;
             }
@@ -1025,7 +1066,8 @@ static bool comb_parse(const char *nf, comb_q_t *p) {
         static const char *tails[] = {
             " erano connazionali", " sono connazionali", " erano dello stesso paese",
             " sono dello stesso paese", " erano della stessa nazione", " sono della stessa nazione",
-            " compatriots", " from the same country", " of the same nationality", NULL };
+            " compatriots", " from the same country", " of the same nationality",
+                                     " eran compatriotas", " son compatriotas", " del mismo pais", " de la misma nacion", NULL };   // ES (Ruta A)
         const char *tail = NULL;
         for (int i = 0; tails[i]; i++) { const char *t = strstr(s, tails[i]); if (t) { tail = t; break; } }
         if (tail) {
@@ -1033,10 +1075,11 @@ static bool comb_parse(const char *nf, comb_q_t *p) {
             size_t hl = (size_t)(tail - s);
             if (hl > 0 && hl < sizeof head) {
                 memcpy(head, s, hl); head[hl] = 0;
-                static const char *lead[] = { "were ", "are ", "was ", "is ", NULL };   // EN question copula
+                static const char *lead[] = { "were ", "are ", "was ", "is ", "eran ", "son ", NULL };   // EN/ES question copula
                 for (int j = 0; lead[j]; j++) { size_t l = strlen(lead[j]); if (!strncmp(head, lead[j], l)) { memmove(head, head + l, strlen(head + l) + 1); break; } }
                 if (comb_split(head, " e ",   p->a, sizeof p->a, p->b, sizeof p->b) ||
-                    comb_split(head, " and ", p->a, sizeof p->a, p->b, sizeof p->b)) {
+                    comb_split(head, " and ", p->a, sizeof p->a, p->b, sizeof p->b) ||
+                    comb_split(head, " y ",   p->a, sizeof p->a, p->b, sizeof p->b)) {   // ES (Ruta A)
                     p->op = OP_SAMECTRY;
                     return true;
                 }
@@ -1058,6 +1101,7 @@ bool nucleo_anima_combinator(const char *query, const char *lang, anima_result_t
     if (!comb_parse(nf, &p)) return false;       // not compositional -> let the cascade continue
 
     bool en = lang && (lang[0] == 'e' || lang[0] == 'E');
+    bool es = lang && (lang[0] | 0x20) == 'e' && (lang[1] | 0x20) == 's';   // Ruta A
     char reply[256] = {0};
     int  conf = 0;
     bool computed = false;
@@ -1080,7 +1124,8 @@ bool nucleo_anima_combinator(const char *query, const char *lang, anima_result_t
             const char *pick_name = (p.op == OP_OLDER) ? en_name : la_name;
             int pick_y = (p.op == OP_OLDER) ? en_y : la_y;
             snprintf(reply, sizeof reply,
-                     en ? "%s (%d). %s was born in %d, %s in %d."
+                     es ? "%s (%d). %s nació en %d, %s en %d."
+                        : en ? "%s (%d). %s was born in %d, %s in %d."
                         : "%s (%d). %s e nato nel %d, %s nel %d.",
                      pick_name, pick_y, en_name, en_y, la_name, la_y);
             conf = (ca < cb ? ca : cb);
@@ -1096,7 +1141,8 @@ bool nucleo_anima_combinator(const char *query, const char *lang, anima_result_t
             snprintf(an, sizeof an, "%s", p.a); comb_cap(an);
             snprintf(bn, sizeof bn, "%s", p.b); comb_cap(bn);
             snprintf(reply, sizeof reply,
-                     en ? "Between the birth of %s (%d) and that of %s (%d) there are %d years."
+                     es ? "Entre el nacimiento de %s (%d) y el de %s (%d) hay %d años."
+                        : en ? "Between the birth of %s (%d) and that of %s (%d) there are %d years."
                         : "Tra la nascita di %s (%d) e quella di %s (%d) ci sono %d anni.",
                      an, ya, bn, yb, d);
             conf = (ca < cb ? ca : cb);
@@ -1116,11 +1162,13 @@ bool nucleo_anima_combinator(const char *query, const char *lang, anima_result_t
                 if (en && !strcmp(wantcap, "Europa")) strcpy(wantcap, "Europe");   // display the asked continent in EN
                 if (yes)
                     snprintf(reply, sizeof reply,
-                             en ? "Yes: %s was from %s, which is in %s."
+                             es ? "Sí: %s era de %s, que está en %s."
+                                : en ? "Yes: %s was from %s, which is in %s."
                                 : "Si: %s era di %s, che e in %s.", an, country, cont);
                 else
                     snprintf(reply, sizeof reply,
-                             en ? "No: %s was from %s, which is in %s, not in %s."
+                             es ? "No: %s era de %s, que está en %s, no en %s."
+                                : en ? "No: %s was from %s, which is in %s, not in %s."
                                 : "No: %s era di %s, che e in %s, non in %s.", an, country, cont, wantcap);
                 conf = (cc < ck ? cc : ck);
                 computed = true;
@@ -1138,11 +1186,13 @@ bool nucleo_anima_combinator(const char *query, const char *lang, anima_result_t
             snprintf(bn, sizeof bn, "%s", p.b); comb_cap(bn);
             if (same)
                 snprintf(reply, sizeof reply,
-                         en ? "Yes: %s and %s were both from %s."
+                         es ? "Sí: %s y %s eran ambos de %s."
+                            : en ? "Yes: %s and %s were both from %s."
                             : "Si: %s e %s erano entrambi di %s.", an, bn, cta);
             else
                 snprintf(reply, sizeof reply,
-                         en ? "No: %s was from %s, %s from %s."
+                         es ? "No: %s era de %s, %s de %s."
+                            : en ? "No: %s was from %s, %s from %s."
                             : "No: %s era di %s, %s di %s.", an, cta, bn, ctb);
             conf = (ca < cb ? ca : cb);
             computed = true;
@@ -1163,7 +1213,8 @@ bool nucleo_anima_combinator(const char *query, const char *lang, anima_result_t
         // the cascade STOPS here: a later entity/recall tier must NOT answer a comparison with a random bio.
         snprintf(out->intent, sizeof out->intent, "combinator");
         snprintf(out->reply,  sizeof out->reply,
-                 en ? "I don't have the data to work that out."
+                 es ? "No tengo los datos para calcularlo."
+                    : en ? "I don't have the data to work that out."
                     : "Non ho i dati per calcolarlo.");
         out->confidence = 0;
         ESP_LOGI(TAG, "combinator: op=%d compositional but a fact is missing -> honest refuse", (int)p.op);
@@ -1425,17 +1476,17 @@ static void pcg_disp(const kg_t *g, int idx, char *out, size_t cap) {
     comb_cap(out);
 }
 // One verified edge -> one grounded clause (ASCII "e", matching the device reply convention).
-static void pcg_clause(bool en, int k, const char *h, const char *t, char *out, size_t cap) {
-    if (k == rel_shift("located_in")) snprintf(out, cap, en ? "%s is located in %s"   : "%s si trova in %s",     h, t);
-    else if (k == rel_shift("capital")) snprintf(out, cap, en ? "%s is the capital of %s" : "%s e la capitale di %s", h, t);
-    else if (k == rel_shift("country")) snprintf(out, cap, en ? "%s is from %s"         : "%s e di %s",            h, t);
+static void pcg_clause(bool en, bool es, int k, const char *h, const char *t, char *out, size_t cap) {
+    if (k == rel_shift("located_in")) snprintf(out, cap, es ? "%s está en %s" : en ? "%s is located in %s"   : "%s si trova in %s",     h, t);
+    else if (k == rel_shift("capital")) snprintf(out, cap, es ? "%s es la capital de %s" : en ? "%s is the capital of %s" : "%s e la capitale di %s", h, t);
+    else if (k == rel_shift("country")) snprintf(out, cap, es ? "%s es de %s" : en ? "%s is from %s"         : "%s e di %s",            h, t);
     else snprintf(out, cap, "%s -> %s", h, t);
 }
 // The deduced, never-stored conclusion the chain entails.
-static void pcg_conclude(bool en, int closure, const char *h, const char *t, char *out, size_t cap) {
-    if (closure == 0)      snprintf(out, cap, en ? "%s is located in %s"               : "%s si trova in %s",                   h, t);
-    else if (closure == 1) snprintf(out, cap, en ? "%s is from a country located in %s": "%s e di un paese che si trova in %s", h, t);
-    else                   snprintf(out, cap, en ? "%s is connected to %s"             : "%s e collegato a %s",                 h, t);
+static void pcg_conclude(bool en, bool es, int closure, const char *h, const char *t, char *out, size_t cap) {
+    if (closure == 0)      snprintf(out, cap, es ? "%s está en %s" : en ? "%s is located in %s"               : "%s si trova in %s",                   h, t);
+    else if (closure == 1) snprintf(out, cap, es ? "%s es de un país que está en %s" : en ? "%s is from a country located in %s": "%s e di un paese che si trova in %s", h, t);
+    else                   snprintf(out, cap, es ? "%s está conectado a %s" : en ? "%s is connected to %s"             : "%s e collegato a %s",                 h, t);
 }
 
 // ---- tight NL front-end (a guard, not the engine — the cascade already has the real NLU) ----
@@ -1497,6 +1548,11 @@ static bool pcg_parse(const char *nf, pcg_q_t *p) {
     static const char *const why_trig_en[] = { "why is ", "why was ", "why are ", "why were ", NULL };
     for (int i = 0; why_trig_en[i]; i++)
         if (pcg_split_after(nf, why_trig_en[i], why_sep_en, p->a, sizeof p->a, p->b, sizeof p->b)) { p->mode = PCG_WHY; return true; }
+    // ES (Ruta A): "por que X esta en Y" / "porque X vive en Y" (folded nf: accentless forms)
+    static const char *const why_trig_es[] = { "por que ", "porque ", NULL };
+    static const char *const why_sep_es[] = { " esta en ", " vive en ", " en ", NULL };
+    for (int i = 0; why_trig_es[i]; i++)
+        if (pcg_split_after(nf, why_trig_es[i], why_sep_es, p->a, sizeof p->a, p->b, sizeof p->b)) { p->mode = PCG_WHY; return true; }
 
     static const char *const br_trig[] = {
         "come e collegato ", "come e collegata ", "come e connesso ", "come e connessa ",
@@ -1510,12 +1566,19 @@ static bool pcg_parse(const char *nf, pcg_q_t *p) {
     static const char *const br_trig_en2[] = { "what connects ", "what links ", "how are ", NULL };
     for (int i = 0; br_trig_en2[i]; i++)
         if (pcg_split_after(nf, br_trig_en2[i], br_sep_en2, p->a, sizeof p->a, p->b, sizeof p->b)) { p->mode = PCG_BRIDGE; return true; }
+    // ES (Ruta A): "como esta conectado X con Y" / "que conecta X con Y"
+    static const char *const br_trig_es[] = { "como esta conectado ", "como esta conectada ",
+        "como estan conectados ", "como estan conectadas ", "como se conecta ", "que conecta ", "que enlaza ", "que une ", NULL };
+    static const char *const br_sep_es[] = { " con ", " a ", " y ", NULL };
+    for (int i = 0; br_trig_es[i]; i++)
+        if (pcg_split_after(nf, br_trig_es[i], br_sep_es, p->a, sizeof p->a, p->b, sizeof p->b)) { p->mode = PCG_BRIDGE; return true; }
 
     // WHERE (open: continent-level containment). Deliberately NOT "in che paese/stato" — those want a
     // specific granularity the deductive tier keeps; here the device discovers the most-general container.
     static const char *const where_trig[] = {
         "in che continente ", "in quale continente ", "dove si trova ", "dove si trovano ",
-        "what continent ", "where is ", "where are ", NULL };
+        "what continent ", "where is ", "where are ",
+        "en que continente ", "donde esta ", "donde se encuentra ", NULL };   // ES (Ruta A)
     for (int i = 0; where_trig[i]; i++)
         if (pcg_take_after(nf, where_trig[i], p->a, sizeof p->a)) { p->mode = PCG_WHERE; return true; }
     return false;
@@ -1530,6 +1593,7 @@ bool nucleo_anima_pcg_generate(const char *query, const char *lang, anima_result
     pcg_q_t pq;
     if (!pcg_parse(nf, &pq)) return false;               // not an explanation question -> skip cheaply
     bool en = lang && (lang[0] == 'e' || lang[0] == 'E');
+    bool es = lang && (lang[0] | 0x20) == 'e' && (lang[1] | 0x20) == 's';   // Ruta A
 
     g_simcnt = malloc((size_t)HDC_D * sizeof(int8_t));
     g_bcnt   = malloc((size_t)HDC_D * sizeof(int8_t));
@@ -1569,16 +1633,16 @@ bool nucleo_anima_pcg_generate(const char *query, const char *lang, anima_result
         char hd[64], tl[64], body[640], concl[200];
         pcg_disp(g, head, hd, sizeof hd);
         pcg_disp(g, concl_target, tl, sizeof tl);
-        pcg_conclude(en, closure, hd, tl, concl, sizeof concl);
+        pcg_conclude(en, es, closure, hd, tl, concl, sizeof concl);
         snprintf(body, sizeof body, "%s", concl);
         if (chain.len > 1 || closure == 2) {
-            strncat(body, en ? ", because " : ", perche ", sizeof body - strlen(body) - 1);
+            strncat(body, es ? ", porque " : en ? ", because " : ", perche ", sizeof body - strlen(body) - 1);
             for (int i = 0; i < chain.len; i++) {
                 char hh[64], tt[64], cl[200];
                 pcg_disp(g, chain.hh[i], hh, sizeof hh);
                 pcg_disp(g, chain.ht[i], tt, sizeof tt);
-                pcg_clause(en, chain.hk[i], hh, tt, cl, sizeof cl);
-                if (i > 0) strncat(body, en ? " and " : " e ", sizeof body - strlen(body) - 1);
+                pcg_clause(en, es, chain.hk[i], hh, tt, cl, sizeof cl);
+                if (i > 0) strncat(body, es ? " y " : en ? " and " : " e ", sizeof body - strlen(body) - 1);
                 strncat(body, cl, sizeof body - strlen(body) - 1);
             }
         }

@@ -21,7 +21,7 @@ extern "C" {
 // the cascade continues. First-person by construction (every frame carries mi/mio/io/my/I/me), so a
 // third-person question ("come si chiama Marco") never matches. Recall of an UNSET field is an honest
 // "non lo so ancora — dimmelo" (still handled), never a fabricated value.
-int nucleo_anima_profile(const char *raw, bool en, anima_result_t *r);
+int nucleo_anima_profile(const char *raw, bool en, bool es, anima_result_t *r);  // Ruta A: es = Spanish replies/patterns
 
 #ifdef __cplusplus
 }

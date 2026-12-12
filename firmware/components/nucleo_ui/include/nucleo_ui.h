@@ -58,7 +58,7 @@ typedef struct {
 void nucleo_ui_install_screen(const nucleo_ui_install_t *v);
 
 // The install's last screen (DONE or FAILED): what happened and what to do next. Returns on ENTER or after
-// timeout_s seconds (an unattended device must not sit awake on its 120 mAh battery).
+// timeout_s seconds (an unattended device must not sit awake on its small battery).
 void nucleo_ui_install_result(const nucleo_ui_install_t *v, int timeout_s);
 
 // Force every blocking modal to draw DIRECT to the panel (no 32 KB back-buffer / sprite). The SD-content

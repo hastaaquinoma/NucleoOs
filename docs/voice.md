@@ -57,7 +57,8 @@ sentence still goes to ANIMA as before. Test mode never launches; the result sti
 Hold **FN (G0)** and speak. Per spoken word ("burst"):
 
 ```
-PDM 16 kHz → VAD (adaptive RMS, noise-floor tracking) → pre-emphasis → 25ms/10ms frames → Hann → FFT(512)
+Mic 16 kHz (PDM SPM1423 on the original; ES8311 ADC decimated 48→16 kHz on the ADV)
+→ VAD (adaptive RMS, noise-floor tracking) → pre-emphasis → 25ms/10ms frames → Hann → FFT(512)
 → 26 mel filters (relative spectral floor) → log → DCT → 13 MFCC
 → CMN (per-utterance cepstral mean removal — channel/mic robustness)
 → resample to 64 canonical frames (speaking-rate normalization)

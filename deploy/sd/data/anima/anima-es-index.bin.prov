@@ -1,0 +1,10 @@
+{
+"D": 192,
+"K": 93,
+"N": 49696,
+"corpus_sha": "d00e2e30b9f9d4b92a2d391380ddb85d05d0a0f024bbba2bc83a63d201c768ce",
+"encoder_sha": "e7cea235000b235c75fec0dc1498fac58f1e1fdd9e67e4d6374277647796d3e3",
+"n_labels": 2014,
+"schema": 1,
+"tool": "build_akb2.py"
+}

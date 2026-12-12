@@ -320,6 +320,15 @@ static esp_err_t status_get(httpd_req_t *req)
     if (imu_on) {
         cJSON_AddStringToObject(imu, "motion", nucleo_imu_motion_str());
         cJSON_AddStringToObject(imu, "orient", nucleo_imu_orient_str());
+        // Gyro (deg/s, chip axes) + die temp: getters are internally throttled to 4 Hz,
+        // so this stays cheap on a frequent /api/status poll. -1/omitted when unread.
+        float gx, gy, gz, tc;
+        if (nucleo_imu_gyro(&gx, &gy, &gz)) {
+            cJSON_AddNumberToObject(imu, "gyro_x", gx);
+            cJSON_AddNumberToObject(imu, "gyro_y", gy);
+            cJSON_AddNumberToObject(imu, "gyro_z", gz);
+        }
+        if (nucleo_imu_temp(&tc)) cJSON_AddNumberToObject(imu, "temp_c", tc);
     }
 
     char *out = cJSON_PrintUnformatted(root);
@@ -2745,7 +2754,7 @@ static esp_err_t time_zone_post(httpd_req_t *req)
     char body[96];
     int n = httpd_req_recv(req, body, sizeof(body) - 1);
     if (n <= 0) { httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body"); return ESP_FAIL; }
-    body[n] = ' ';
+    body[n] = '\0';
     cJSON *j = cJSON_Parse(body);
     cJSON *tz = j ? cJSON_GetObjectItemCaseSensitive(j, "tz") : NULL;
     bool ok = cJSON_IsString(tz) && nucleo_setup_set_tz(tz->valuestring, true);

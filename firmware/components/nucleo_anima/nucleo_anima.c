@@ -61,7 +61,7 @@ static const char *TAG = "anima";
 
 #define A_MAX_TOKENS   24
 #define A_TOK_LEN      24
-#define A_MAX_KW       28
+#define A_MAX_KW       44   // bumped for the ES keyword sets (Ruta A i18n)
 
 // ---- intent table -----------------------------------------------------------
 // Keywords are pre-normalized (lowercase ASCII, no accents). Matching is prefix-
@@ -72,8 +72,23 @@ typedef struct {
     const char    *arg;       // app id / system key, or NULL (generic "open the named app")
     const char    *reply_it;  // static reply IT, or NULL for LAUNCH/SYSTEM
     const char    *reply_en;  // static reply EN
+    const char    *reply_es;  // static reply ES (Ruta A: Spanish L0; NULL -> EN/IT fallback)
     const char    *kw[A_MAX_KW];
 } a_intent_t;
+
+// Ruta A i18n: Spanish joins the binary it/en world. `en` keeps its historic meaning
+// (the not-Italian floor); `es` is derived from the real OS lang code and takes
+// precedence wherever an ES string exists (a_pick3). Callers thread both bools.
+static bool a_lang_is_es(const char *lang)
+{
+    return lang && (lang[0] | 0x20) == 'e' && (lang[1] | 0x20) == 's';
+}
+static const char *a_pick3(bool en, bool es, const char *it, const char *en_s, const char *es_s)
+{
+    if (es && es_s) return es_s;
+    if (en && en_s) return en_s;
+    return it;
+}
 
 // <gen:app-alias> --- GENERATED from registry/app-aliases.json by tools/anima/gen_aliases.py.
 // DO NOT EDIT BY HAND: edit the JSON and run `python tools/anima/gen_aliases.py`.
@@ -82,64 +97,65 @@ typedef struct { const char *id; const char *alias[A_MAX_ALIAS]; } a_alias_t;
 
 // Words the user might type (IT+EN) -> the registry app id ANIMA opens. First match wins.
 static const a_alias_t APP_ALIAS[] = {
-    { "photo-viewer",       { "foto", "fotografie", "immagini", "galleria", "photos", "photo", "images", "pictures", "gallery", NULL } },
-    { "paint",              { "paint", "disegno", "disegna", "disegnare", "pittura", "draw", "painting", NULL } },
-    { "notepad",            { "note", "blocco", "appunti", "testo", "nota", "scrivi", "notes", "text", "write", "notepad", NULL } },
-    { "file-commander",     { "file", "files", "cartelle", "documenti", "esplora", "documents", "folders", "commander", NULL } },
-    { "media-player",       { "musica", "brani", "canzoni", "audio", "lettore", "music", "songs", "song", "player", NULL } },
-    { "radio",              { "radio", "radioline", "stazione", "fm", "station", NULL } },
-    { "video-player",       { "video", "filmati", "filmato", "film", "videos", "movie", "movies", NULL } },
-    { "spreadsheet",        { "excel", "spreadsheet", "foglio", "fogli", "tabella", "tabelle", "celle", "sheet", "csv", NULL } },   // Listed before calculator on purpose: "foglio di calcolo" must resolve to the sheet app.
-    { "calculator",         { "calcolatrice", "calcoli", "calculator", "math", NULL } },   // No "calc"/"calcolo" alias on purpose: it prefix-collides with "foglio di calcolo" (spreadsheet).
-    { "terminal",           { "terminale", "terminal", "shell", "console", "prompt", "bash", "cli", NULL } },
-    { "clock",              { "orologio", "sveglia", "clock", "alarm", NULL } },
+    { "photo-viewer",       { "foto", "fotografie", "immagini", "galleria", "photos", "photo", "images", "pictures", "gallery", "fotos", "galeria", NULL } },
+    { "paint",              { "paint", "disegno", "disegna", "disegnare", "pittura", "draw", "painting", "dibujo", "dibujar", "pintar", NULL } },
+    { "notepad",            { "note", "blocco", "appunti", "testo", "nota", "scrivi", "notes", "text", "write", "notepad", "bloc de notas", "anotaciones", NULL } },
+    { "file-commander",     { "file", "files", "cartelle", "documenti", "esplora", "documents", "folders", "commander", "documentos", "explorador", NULL } },
+    { "media-player",       { "musica", "brani", "canzoni", "audio", "lettore", "music", "songs", "song", "player", "canciones", NULL } },
+    { "radio",              { "radio", "radioline", "stazione", "fm", "station", "emisora", NULL } },
+    { "video-player",       { "video", "filmati", "filmato", "film", "videos", "movie", "movies", "peliculas", NULL } },
+    { "spreadsheet",        { "excel", "spreadsheet", "foglio", "fogli", "tabella", "tabelle", "celle", "sheet", "csv", "hoja de calculo", NULL } },   // Listed before calculator on purpose: "foglio di calcolo" must resolve to the sheet app.
+    { "calculator",         { "calcolatrice", "calcoli", "calculator", "math", "calculadora", NULL } },   // No "calc"/"calcolo" alias on purpose: it prefix-collides with "foglio di calcolo" (spreadsheet).
+    { "terminal",           { "terminale", "terminal", "shell", "console", "prompt", "bash", "cli", "consola", NULL } },
+    { "clock",              { "orologio", "sveglia", "clock", "alarm", "reloj", NULL } },
     { "chrono",             { "cronometro", "crono", "timer", "stopwatch", NULL } },
     { "pomodoro",           { "pomodoro", "pomodori", "focus", "concentrazione", "concentrarsi", "concentrati", "focus timer", "pomodoro technique", "tecnica del pomodoro", NULL } },
-    { "calendar",           { "calendario", "agenda", "appuntamenti", "eventi", "calendar", "events", NULL } },
-    { "settings",           { "impostazioni", "settaggi", "configurazione", "opzioni", "settings", "options", "config", NULL } },
-    { "browser",            { "browser", "naviga", "navigatore", "navigare", "navigazione", NULL } },
-    { "tasks",              { "tasks", "task", "attivita", "compiti", "todo", NULL } },
-    { "system-monitor",     { "monitor", "risorse", "stato", "prestazioni", "status", "resources", NULL } },
-    { "ir-remote",          { "telecomando", "infrarossi", "remote", "infrared", NULL } },
+    { "calendar",           { "calendario", "agenda", "appuntamenti", "eventi", "calendar", "events", "citas", NULL } },
+    { "settings",           { "impostazioni", "settaggi", "configurazione", "opzioni", "settings", "options", "config", "ajustes", "configuracion", NULL } },
+    { "browser",            { "browser", "naviga", "navigatore", "navigare", "navigazione", "navegador", NULL } },
+    { "tasks",              { "tasks", "task", "attivita", "compiti", "todo", "tareas", NULL } },
+    { "system-monitor",     { "monitor", "risorse", "stato", "prestazioni", "status", "resources", "recursos", NULL } },
+    { "ir-remote",          { "telecomando", "infrarossi", "remote", "infrared", "control remoto", NULL } },
     { "log-viewer",         { "log", "registro", "diagnostica", "logs", NULL } },
     { "swarm",              { "sciame", "swarm", NULL } },
     { "automation-studio",  { "automazioni", "automazione", "scenari", "automation", "macros", NULL } },
     { "recorder",           { "registratore", "registra", "voce", "microfono", "recorder", "record", "mic", "voice", "memo", "nota vocale", "promemoria vocale", "dettatura", "detta", "trascrivi", "registrazione", NULL } },
-    { "dictation",          { "trascrizione", "sottotitoli", "stt", "transcription", "speech to text", "dictation", NULL } },
-    { "recycle-bin",        { "cestino", "eliminati", "spazzatura", "trash", "recycle", "bin", NULL } },
-    { "updates",            { "aggiornamenti", "aggiorna", "update", "updates", NULL } },
+    { "dictation",          { "trascrizione", "sottotitoli", "stt", "transcription", "speech to text", "dictation", "dictado", NULL } },
+    { "recycle-bin",        { "cestino", "eliminati", "spazzatura", "trash", "recycle", "bin", "papelera", NULL } },
+    { "updates",            { "aggiornamenti", "aggiorna", "update", "updates", "actualizaciones", NULL } },
     { "dosbox",             { "dos", "emulatore", "msdos", "dosbox", NULL } },
-    { "games",              { "giochi", "gioco", "games", "game", "giocare", "partita", "multiplayer", NULL } },
+    { "games",              { "giochi", "gioco", "games", "game", "giocare", "partita", "multiplayer", "juegos", NULL } },
     { "arcade",             { "arcade", "emulator", "emulazione", "emulation", "rom", "roms", "retrogaming", "nes", "snes", "game boy", "gameboy", "mega drive", "megadrive", "emula", NULL } },
     { "code-runner",        { "runner", "playground", "script", "javascript", "coderunner", NULL } },
-    { "miei-fatti",         { "fatti", "miei fatti", "i miei fatti", "i miei dati", "ricordi", "conoscenze", "facts", "my facts", "my data", "knowledge", NULL } },
-    { "ethernet",           { "ethernet", "lan", "w5500", "rete cablata", "cablato", "cablata", "arp", "wired", "cable", NULL } },
+    { "miei-fatti",         { "fatti", "miei fatti", "i miei fatti", "i miei dati", "ricordi", "conoscenze", "facts", "my facts", "my data", "knowledge", "mis datos", NULL } },
+    { "ethernet",           { "ethernet", "lan", "w5500", "rete cablata", "cablato", "cablata", "arp", "wired", "cable", "red cableada", NULL } },
     { "ble",                { "ble", "bluetooth", "bt", NULL } },
     { "payloads",           { "payload", "payloads", "ducky", "duckyscript", "badusb", "rubber ducky", "hid", NULL } },
-    { "weather",            { "meteo", "tempo", "previsioni", "weather", "forecast", "che tempo fa", NULL } },
-    { "mail",               { "mail", "email", "posta", "e-mail", "gmail", "invia mail", "manda mail", "scrivi mail", "send mail", "smtp", NULL } },
-    { "unit-converter",     { "convertitore", "convertire", "converti", "conversione", "conversioni", "convert", "converter", "unita di misura", "unit converter", NULL } },
-    { "authenticator",      { "authenticator", "autenticatore", "2fa", "totp", "otp", "codici", "verifica", "codes", "mfa", NULL } },
+    { "weather",            { "meteo", "tempo", "previsioni", "weather", "forecast", "che tempo fa", "tiempo", "pronostico", NULL } },
+    { "mail",               { "mail", "email", "posta", "e-mail", "gmail", "invia mail", "manda mail", "scrivi mail", "send mail", "smtp", "correo", "correo electronico", NULL } },
+    { "unit-converter",     { "convertitore", "convertire", "converti", "conversione", "conversioni", "convert", "converter", "unita di misura", "unit converter", "convertidor", NULL } },
+    { "authenticator",      { "authenticator", "autenticatore", "2fa", "totp", "otp", "codici", "verifica", "codes", "mfa", "autenticador", NULL } },
     { "contacts",           { "contatti", "contact", "contacts", "rubrica", "contatto", "persone", "contactos", "kontakte", NULL } },
     { "metronome",          { "metronomo", "metronome", "accordatore", "accorda", "tuner", "intonazione", "battito", "bpm", "click", NULL } },
     { "groq-chat",          { "chat", "groq", "chatbot", "ia chat", "assistente chat", "ai chat", NULL } },
-    { "qr",                 { "qr", "qrcode", "codice qr", "barcode", "qr code", NULL } },
+    { "qr",                 { "qr", "qrcode", "codice qr", "barcode", "qr code", "codigo qr", NULL } },
     { "ssh",                { "ssh", "terminale remoto", "remote shell", "sftp", NULL } },
-    { "passkeys",           { "passkey", "passkeys", "fido", "webauthn", "chiavi", "sicurezza", NULL } },
-    { "wifi-scanner",       { "scanner wifi", "scansione wifi", "reti wifi", "wifi scanner", "access point", "sniff", "scanner", NULL } },
+    { "passkeys",           { "passkey", "passkeys", "fido", "webauthn", "chiavi", "sicurezza", "claves", NULL } },
+    { "wifi-scanner",       { "scanner wifi", "scansione wifi", "reti wifi", "wifi scanner", "access point", "sniff", "scanner", "escaner", NULL } },
     { "video-studio",       { "studio video", "montaggio", "editor video", "video editor", "converti video", "video studio", NULL } },
-    { "voice-manager",      { "comandi vocali", "parola chiave", "wake word", "voice manager", "addestra voce", NULL } },
-    { "archive-manager",    { "archivio", "zip", "estrai", "comprimi", "archive", "unzip", "archivi", NULL } },
+    { "voice-manager",      { "comandi vocali", "parola chiave", "wake word", "voice manager", "addestra voce", "comandos de voz", NULL } },
+    { "archive-manager",    { "archivio", "zip", "estrai", "comprimi", "archive", "unzip", "archivi", "gestor de archivos", NULL } },
     { "agent",              { "agente", "agenti", "multi agente", "agent", "automa", "assistente autonomo", NULL } },
     { "dos-importer",       { "importer", NULL } },
     { "nearby",             { "nearby", NULL } },
     { "community",          { "discord", "community", "comunita", "server discord", "supporto community", NULL } },
+    { "store",              { "store", "tienda", "negozio", NULL } },
 };
 // </gen:app-alias>
 
 static const a_intent_t INTENTS[] = {
     // Generic "open <app>": arg NULL -> the named app is resolved from the query.
-    { "open_app", ANIMA_ACT_LAUNCH, NULL, NULL, NULL,
+    { "open_app", ANIMA_ACT_LAUNCH, NULL, NULL, NULL, NULL,
       { "apri", "aprire", "avvia", "lancia", "esegui", "vai", "mostra", "mostrami",
         // NB: "vorrei"/"voglio" are DESIRE prefixes that DO carry some launches ("voglio disegnare
         // qualcosa" → Paint) but also precede knowledge ("vorrei sapere perché…"). They stay here, but
@@ -149,45 +165,49 @@ static const a_intent_t INTENTS[] = {
         "vedere", "vedi", "guarda", "guardare", "vorrei", "voglio", "portami", "fammi",
         // play/put-on verbs: "metti la musica" / "riproduci la radio" / "play music" -> launch the app
         "metti", "riproduci", "suona", "ascolta", "accedi", "entra",
-        "open", "show", "launch", "run", "play", "start" } },
+        "open", "show", "launch", "run", "play", "start",
+        // ES (Ruta A): abrir/iniciar/lanzar/mostrar/poner/reproducir/escuchar/mirar
+        "abre", "abrir", "inicia", "iniciar", "lanza", "lanzar", "ejecuta", "muestra", "mostrar",
+        "quiero", "pon", "reproduce", "escucha", "mira" } },
 
     // Live system queries -> caller fills the localized value into the template.
-    { "battery", ANIMA_ACT_SYSTEM, "battery", "Batteria: {value}.", "Battery: {value}.",
-      { "batteria", "carica", "autonomia", "energia", "battery", NULL } },
-    { "time",    ANIMA_ACT_SYSTEM, "time",    "{value}.", "{value}.",
-      { "ora", "ore", "orario", "adesso", "time", "clock", NULL } },
-    { "storage", ANIMA_ACT_SYSTEM, "storage", "Spazio SD: {value}.", "SD space: {value}.",
+    { "battery", ANIMA_ACT_SYSTEM, "battery", "Batteria: {value}.", "Battery: {value}.", "Batería: {value}.",
+      { "batteria", "carica", "autonomia", "energia", "battery", "bateria", "carga", NULL } },
+    { "time",    ANIMA_ACT_SYSTEM, "time",    "{value}.", "{value}.", "{value}.",
+      { "ora", "ore", "orario", "adesso", "time", "clock", "hora", "horas", "ahora", "reloj", NULL } },
+    { "storage", ANIMA_ACT_SYSTEM, "storage", "Spazio SD: {value}.", "SD space: {value}.", "Espacio SD: {value}.",
       // NB no bare "memoria": with the C/ESP knowledge packs it means RAM/allocation far more
       // often than SD space ("alloco memoria dinamica" must reach L1, not the storage reading).
       // RAM-free questions are handled by a_is_ram() instead.
-      { "spazio", "disco", "scheda", "archiviazione", "space", "storage", "sd", "capacita", "gigabyte", NULL } },
+      { "spazio", "disco", "scheda", "archiviazione", "space", "storage", "sd", "capacita", "gigabyte", "espacio", "tarjeta", "almacenamiento", NULL } },
 
     // Computed-from-state ("4th pillar"): the device answers from its own RTC, so any phrasing of
     // these works with zero cards and is always exact. The caller fills {value} from localtime().
-    { "date",   ANIMA_ACT_SYSTEM, "date",   "{value}.", "{value}.",
+    { "date",   ANIMA_ACT_SYSTEM, "date",   "{value}.", "{value}.", "{value}.",
       // NB no "today"/"calendario": "today" mis-fires ("bitcoin today") and "calendario" is the
       // Calendar app alias. "data"/"oggi"/"giorno"/"date" are specific enough.
-      { "data", "oggi", "giorno", "date", NULL } },
-    { "year",   ANIMA_ACT_SYSTEM, "year",   "Siamo nel {value}.", "It's {value}.",
-      { "anno", "year", "annata", NULL } },
-    { "season", ANIMA_ACT_SYSTEM, "season", "Siamo in {value}.", "It's {value}.",
-      { "stagione", "season", NULL } },
+      { "data", "oggi", "giorno", "date", "fecha", "hoy", "dia", NULL } },
+    { "year",   ANIMA_ACT_SYSTEM, "year",   "Siamo nel {value}.", "It's {value}.", "Estamos en {value}.",
+      { "anno", "year", "annata", "ano", NULL } },
+    { "season", ANIMA_ACT_SYSTEM, "season", "Siamo in {value}.", "It's {value}.", "Estamos en {value}.",
+      { "stagione", "season", "estacion", "temporada", NULL } },
     // Self-state the device reads from its own runtime (always exact, zero cards). Network/RAM
     // status are detectors (a_is_network/a_is_ram) — they must dodge the knowledge questions
     // ("cos'e il wifi", "alloco memoria") — but version/uptime have unambiguous keywords.
-    { "version", ANIMA_ACT_SYSTEM, "version", "Eseguo {value}.", "Running {value}.",
+    { "version", ANIMA_ACT_SYSTEM, "version", "Eseguo {value}.", "Running {value}.", "Ejecuto {value}.",
       // NB no bare "firmware": "cos'e il firmware" is a definition (esp.arduino-fw card -> L1).
       { "versione", "version", NULL } },
-    { "uptime",  ANIMA_ACT_SYSTEM, "uptime",  "Acceso da {value}.", "Up for {value}.",
-      { "uptime", "acceso", "accesa", "avvio", NULL } },
+    { "uptime",  ANIMA_ACT_SYSTEM, "uptime",  "Acceso da {value}.", "Up for {value}.", "Encendido desde {value}.",
+      { "uptime", "acceso", "accesa", "avvio", "encendido", "arranque", NULL } },
 
     // Static FAQ answers (L0 covers the obvious questions with zero retrieval).
     { "whoami", ANIMA_ACT_ANSWER, NULL,
       "Sono ANIMA, l'assistente offline di NucleoOS. Funziono senza internet, sul dispositivo.",
       "I'm ANIMA, NucleoOS's offline assistant. I work with no internet, on the device.",
+      "Soy ANIMA, el asistente offline de NucleoOS. Funciono sin internet, en el dispositivo.",
       // NB no bare "sei": it hijacks "sei un robot" / "sei viva" -> those reach L1 (self.* cards).
       // "chi sei" still matches via "chi"; "who are you" via "who".
-      { "chi", "anima", "presentati", "who", "you", NULL } },
+      { "chi", "anima", "presentati", "who", "you", "quien", NULL } },
     // NB no static "help" intent: "cosa sai fare" / "aiuto" / "comandi" are caught by
     // a_is_capabilities() and answered DYNAMICALLY by the executor (live apps + pillars).
 };
@@ -219,6 +239,8 @@ static int a_tokenize(const char *in, char tok[A_MAX_TOKENS][A_TOK_LEN])
                 case 0xAC: case 0xAD: case 0xAE: out = 'i'; break;  // ì í î
                 case 0xB2: case 0xB3: case 0xB4: out = 'o'; break;  // ò ó ô
                 case 0xB9: case 0xBA: case 0xBB: out = 'u'; break;  // ù ú û
+                case 0xB1: out = 'n'; break;                        // ñ (ES)
+                case 0xBC: out = 'u'; break;                        // ü (ES)
                 default: out = 0; break;
             }
         } else if (isalnum(c)) {
@@ -1713,7 +1735,7 @@ void nucleo_anima_set_long_reply(const char *s) {
 typedef struct {
     const char *name;
     bool        side_effect;   // true -> the executor (httpd) runs it under auth
-    int (*try_fn)(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r);
+    int (*try_fn)(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r);
 } a_tool_t;
 
 // Route a filename to its NucleoOS data folder by extension (mirrors registry/file-
@@ -1790,7 +1812,7 @@ static bool a_has_qword(char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok)
 
 // Tool: create_file. Extracts the filename from the RAW input; if absent it arms the
 // AWAITING_SLOT(filename) state and asks (never invents a name). Then routes by extension.
-static int tool_create_file(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_create_file(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     if (!a_is_create_file(tok, ntok)) return 0;
     char name[40];
@@ -1813,7 +1835,7 @@ static int tool_create_file(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], 
 }
 
 // Tool: calc. Owns the turn when the input is a real arithmetic expression.
-static int tool_calc(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_calc(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     (void)tok; (void)ntok;
     double cv; int ck = a_try_calc(raw, &cv);
@@ -1830,13 +1852,13 @@ static int tool_calc(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int nto
 // calculation. Tries the exact solver (percent / Ohm's law / units / powers / roots / abs /
 // modulo) then plain arithmetic as the fallback; returns 1 when it answered exactly (the
 // number is computed, never guessed), 0 to let the retrieval cascade take over.
-static int tool_math(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_math(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     // anima_reason runs FIRST: it owns the conversational/multi-step layer (chains, named registers,
     // self-description) which must orchestrate the single-shot solver, not be pre-empted by it. It reads
     // the previous turn's last-answer (set below), so the order — reason → solve → calc — also keeps the
     // register-read before the register-write within a turn.
-    int ok = anima_reason(raw, en, r) || anima_solve(raw, en, r) || tool_calc(raw, tok, ntok, en, r);
+    int ok = anima_reason(raw, en, r) || anima_solve(raw, en, r) || tool_calc(raw, tok, ntok, en, es, r);
     if (ok) { double v; if (a_reply_lastnum(r->reply, &v)) anima_reg_set_last(v); }   // remember for "chiamalo A" / "× 2"
     return ok ? 1 : 0;
 }
@@ -2045,11 +2067,11 @@ static bool ag_compose(const char *sub, int mode, bool en, char *out, size_t out
             bool ok = nucleo_anima_hdc_reason(sub, en ? "en" : "it", &kr) && kr.reply[0];
             // else High-confidence L1 retrieval: a permanent file must never hold a borderline guess.
             if (!ok) { memset(&kr, 0, sizeof(kr));
-                ok = nucleo_anima_l1_query(sub, en, false, &kr) && kr.reply[0] && kr.confidence >= AG_RECALL_MINCONF; }
+                ok = nucleo_anima_l1_query(sub, en, false, false, &kr) && kr.reply[0] && kr.confidence >= AG_RECALL_MINCONF; }
             if (!ok && !a_is_question(sub)) {                 // a bare term -> ask the question form ("cos'e X")
                 char qf[120]; snprintf(qf, sizeof(qf), en ? "what is %.100s" : "cos'e %.100s", sub);
                 memset(&kr, 0, sizeof(kr));
-                ok = nucleo_anima_l1_query(qf, en, false, &kr) && kr.reply[0] && kr.confidence >= AG_RECALL_MINCONF;
+                ok = nucleo_anima_l1_query(qf, en, false, false, &kr) && kr.reply[0] && kr.confidence >= AG_RECALL_MINCONF;
             }
             if (ok) {
                 snprintf(out, outsz, "%s", kr.reply);
@@ -2069,7 +2091,7 @@ static bool ag_compose(const char *sub, int mode, bool en, char *out, size_t out
 // runs the internal plan (split filename | content, compose the payload, self-verify) and proposes a
 // create_file action with the payload on the content channel. Returns 0 (no content clause) so the
 // plain empty-file tool_create_file handles the legacy case. The flagship of the agent loop.
-static int tool_note(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_note(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     if (!a_is_create_file(tok, ntok)) return 0;
     int mode; const char *content = a_content_clause(raw, &mode);
@@ -2102,7 +2124,7 @@ static int tool_note(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int nto
 // Tool: device settings (volume / brightness). Proposes a typed action the executor runs by calling
 // the public setter — kept executor-side so nucleo_anima needs no nucleo_app/nucleo_audio dependency
 // (no link cycle). Absolute "a 50" -> arg "50"; bare "alza/abbassa" -> arg "+10"/"-10" (relative).
-static int tool_setting(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_setting(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     if (a_action_is_statement(tok, ntok)) return 0;       // "ho già abbassato la luce" -> a statement, don't mutate
     int target = 0; bool explicit_tgt = false;            // explicit = a real device noun was named
@@ -2312,7 +2334,7 @@ static int a_time_unit_sec(const char *w)
 // today rolls to tomorrow. FIRES only on an explicit timer/alarm keyword, or a duration carried by a
 // command lead (ricordami/imposta/metti/set…) — so "converti 5 minuti in secondi" and "fra 5 minuti
 // arrivo" (a statement) never fabricate a timer. Questions abstain outright.
-static int tool_timer(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_timer(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     (void)tok;
     for (int t = 0; t < ntok; t++) if (a_qword(tok[t])) return 0;   // a question is never a timer to set
@@ -2460,7 +2482,7 @@ static int tool_timer(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int nt
     return 1;
 }
 
-static int tool_event(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_event(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     if (!a_event_trigger(tok, ntok)) return 0;
     // A create-FILE command whose CONTENT merely contains a reminder word ("crea un file con il testo
@@ -2638,7 +2660,7 @@ static int tool_event(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int nt
 // teach lead PLUS a binding copula ("è"/"is"/"significa"/"means") — so a reminder ("ricordami DI comprare
 // latte", no copula) falls through to tool_event, and a bare statement never triggers a write. The copula
 // is matched on the RAW "è" (0xC3 0xA8), distinct from "e" (and), so "Marco e Luigi" isn't split as a fact.
-static int tool_teach(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_teach(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     (void)tok; (void)ntok;
     char lo[256]; size_t z = 0;                       // lowercase ASCII, leave UTF-8 bytes (è) intact:
@@ -2649,7 +2671,10 @@ static int tool_teach(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int nt
         "ricorda che ", "ricordati che ", "impara che ", "imparare che ", "memorizza che ", "ricordare che ",
         "tieni a mente che ", "annota che ", "segnati che ", "sappi che ",
         "remember that ", "teach anima that ", "teach you that ", "teach that ", "learn that ",
-        "note that ", "keep in mind that ", NULL };
+        "note that ", "keep in mind that ",
+        // ES (Ruta A; unaccented spellings are how the tiny keyboard types them)
+        "recuerda que ", "recuerdate que ", "recu\xC3\xA9rdate que ", "aprende que ", "memoriza que ",
+        "ten en cuenta que ", "anota que ", "apuntate que ", "ten presente que ", NULL };
     const char *rem = NULL;
     for (int i = 0; LEAD[i] && !rem; i++) { const char *p = strstr(lo, LEAD[i]); if (p) rem = p + strlen(LEAD[i]); }
     if (!rem) return 0;                                // no explicit teach frame -> not ours
@@ -2657,7 +2682,7 @@ static int tool_teach(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int nt
     // Split subject | fact on the FIRST binding copula in the remainder. "è" via its UTF-8 bytes.
     // " e' " / " e` ": how the accented e is typed on the Cardputer's keyboard (no accented keys). The device self-test
     // caught "ricorda che il mio colore preferito e' il verde" becoming a calendar reminder.
-    static const char *const COP[] = { " \xC3\xA8 ", " e' ", " e` ", " sono ", " significa ", " vuol dire ", " is ", " are ", " means ", NULL };
+    static const char *const COP[] = { " \xC3\xA8 ", " e' ", " e` ", " sono ", " significa ", " vuol dire ", " is ", " are ", " means ", " es ", " son ", NULL };
     const char *cop = NULL; size_t clen = 0;
     for (int i = 0; COP[i]; i++) {
         const char *p = strstr(rem, COP[i]);
@@ -2704,27 +2729,28 @@ static int tool_teach(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int nt
     snprintf(r->intent, sizeof r->intent, "teach");
     snprintf(r->state, sizeof r->state, "tool");
     if (rc == 1)
-        snprintf(r->reply, sizeof r->reply, en ? "Got it — I'll remember: %s" : "Imparato — ricorderò: %s", fact);
+        snprintf(r->reply, sizeof r->reply, es ? "Entendido — lo recordaré: %s" : en ? "Got it — I'll remember: %s" : "Imparato — ricorderò: %s", fact);
     else if (rc == -1)
-        snprintf(r->reply, sizeof r->reply, en ? "I won't store that — it's temporary information."
+        snprintf(r->reply, sizeof r->reply, es ? "No lo guardo: es información temporal."
+                                              : en ? "I won't store that — it's temporary information."
                                               : "Non lo memorizzo: è un'informazione temporanea.");
     else
-        snprintf(r->reply, sizeof r->reply, en ? "I can't learn that right now." : "Non riesco a impararlo ora.");
+        snprintf(r->reply, sizeof r->reply, es ? "Ahora no puedo aprenderlo." : en ? "I can't learn that right now." : "Non riesco a impararlo ora.");
     return 1;
 }
 
 // Thin adapter: the typed personal-profile tier ("mi chiamo X" / "come mi chiamo") reads only the RAW input.
-static int tool_profile(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_profile(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     (void)tok; (void)ntok;
-    return nucleo_anima_profile(raw, en, r);
+    return nucleo_anima_profile(raw, en, es, r);
 }
 
 // Translation tier with the RIGHT precedence: ONLINE-FIRST. In hybrid/online mode (online enabled +
 // Wi-Fi) a translation request goes to the teacher LLM (Grok) — full sentences, real quality. The offline
 // dictionary is the FLOOR, used only when offline, or if the teacher call fails (no key / heap / network).
 // "The base translator is offline-only." A non-translation query never enters here (is_request is 0-FP).
-static int tool_translate(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_translate(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     (void)tok; (void)ntok;
     if (nucleo_anima_translate_is_request(raw) && nucleo_anima_online_available()) {
@@ -2792,7 +2818,7 @@ static bool a_is_image_gen(char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok)
 // Tool: image-generation gate. Grounded decline + redirect to Paint's Atelier (text only, never a side
 // effect: the web app turns this into an "Open Paint" button, the native app shows the text). Runs FIRST in
 // TOOLS[] so "genera/disegna un'immagine di X" can never be mis-scored as open_app(paint) by the intent table.
-static int tool_image_gen(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tool_image_gen(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     (void)raw;
     if (!a_is_image_gen(tok, ntok)) return 0;
@@ -2825,17 +2851,17 @@ static const a_tool_t TOOLS[] = {
     { "math",           false, tool_math },
 };
 
-static int tools_dispatch(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int tools_dispatch(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     for (size_t i = 0; i < sizeof(TOOLS) / sizeof(TOOLS[0]); i++)
-        if (TOOLS[i].try_fn(raw, tok, ntok, en, r)) return 1;
+        if (TOOLS[i].try_fn(raw, tok, ntok, en, es, r)) return 1;
     return 0;
 }
 
 // FSM AWAITING_SLOT: a previous turn asked for a missing argument. Try to satisfy it from
 // this input. Returns 1 if consumed. Bails out (clearing the slot) if the input is clearly
 // a different command, so the user is never trapped in a half-finished tool call.
-static int try_pending_slot(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, anima_result_t *r)
+static int try_pending_slot(const char *raw, char tok[A_MAX_TOKENS][A_TOK_LEN], int ntok, bool en, bool es, anima_result_t *r)
 {
     if (!s_session.pending_tool[0]) return 0;
     if (strcmp(s_session.pending_tool, "create_file") == 0) {
@@ -2905,7 +2931,7 @@ esp_err_t nucleo_anima_init(const char *lang)
     s_ready = true;
     s_mem_only = false;
     ESP_LOGI(TAG, "L0 ready (%d intents)", (int)(sizeof(INTENTS) / sizeof(INTENTS[0])));
-    nucleo_anima_l1_init();    // best-effort: semantic tier if the SD packs are present
+    nucleo_anima_l1_init(lang);    // best-effort: semantic tier if the SD packs are present (Ruta A: lang selects the pack, IT fallback)
     session_load();            // restore conversational context from a previous boot (best-effort)
     units_load();              // restore user-defined units learned in a previous session
     return ESP_OK;
@@ -2920,7 +2946,7 @@ esp_err_t nucleo_anima_init_memory(const char *lang)
     (void)lang;
     s_ready = true;
     s_mem_only = true;
-    nucleo_anima_l1_init_encoder();          // teach/recall embed with the encoder; no index, no cache
+    nucleo_anima_l1_init_encoder(lang);          // teach/recall embed with the encoder; no index, no cache
     session_load();                          // query_memory saves the session: never overwrite it with an empty one
     ESP_LOGI(TAG, "memory-only ready (profile/teach/recall)");
     return ESP_OK;
@@ -2931,7 +2957,7 @@ bool nucleo_anima_memory_only(void) { return s_ready && s_mem_only; }
 
 // L0: cheap keyword/intent tier (returns tier NONE if not confident). `en` picks the reply
 // language; ANIMA understands both regardless (the keyword tables hold IT+EN triggers).
-static anima_result_t l0_query(const char *input, bool en)
+static anima_result_t l0_query(const char *input, bool en, bool es)
 {
     anima_result_t r = { 0 };
     r.tier = ANIMA_TIER_NONE;
@@ -2970,11 +2996,11 @@ static anima_result_t l0_query(const char *input, bool en)
     }
 
     // FSM AWAITING_SLOT: finish a tool call whose argument we asked for last turn.
-    if (try_pending_slot(input, tok, ntok, en, &r)) return r;
+    if (try_pending_slot(input, tok, ntok, en, es, &r)) return r;
 
     // Tool registry (function calling): create_file, calc, ... Checked before intents because
     // tools read the RAW input (filenames, expressions) the normalizer would otherwise mangle.
-    if (tools_dispatch(input, tok, ntok, en, &r)) return r;
+    if (tools_dispatch(input, tok, ntok, en, es, &r)) return r;
 
     // Computed-from-state, executor-filled: today's calendar agenda, and the dynamic capabilities
     // answer. Checked before the intent table so "cosa devo fare oggi" beats the date intent ("oggi").
@@ -3031,7 +3057,7 @@ static anima_result_t l0_query(const char *input, bool en)
             snprintf(r.state, sizeof(r.state), "followup");
             snprintf(r.arg, sizeof(r.arg), "%s", s_mem.last_file);
             const char *bn = strrchr(s_mem.last_file, '/'); bn = bn ? bn + 1 : s_mem.last_file;
-            snprintf(r.reply, sizeof(r.reply), en ? "Opening %s." : "Apro %s.", bn);
+            snprintf(r.reply, sizeof(r.reply), es ? "Abro %s." : en ? "Opening %s." : "Apro %s.", bn);
             return r;
         }
         if (have_app) {
@@ -3039,7 +3065,7 @@ static anima_result_t l0_query(const char *input, bool en)
             snprintf(r.intent, sizeof(r.intent), "open_app");
             snprintf(r.state, sizeof(r.state), "followup");
             snprintf(r.arg, sizeof(r.arg), "%s", s_mem.last_app);
-            snprintf(r.reply, sizeof(r.reply), en ? "Opening %s." : "Apro %s.", s_mem.last_app);
+            snprintf(r.reply, sizeof(r.reply), es ? "Abro %s." : en ? "Opening %s." : "Apro %s.", s_mem.last_app);
             return r;
         }
         // nothing remembered yet -> fall through to normal handling
@@ -3064,7 +3090,7 @@ static anima_result_t l0_query(const char *input, bool en)
             snprintf(r.state, sizeof(r.state), "clarify");
             snprintf(r.intent, sizeof(r.intent), "open_app");
             snprintf(r.arg, sizeof(r.arg), "%s", s_session.clarify_opt[pick]);
-            snprintf(r.reply, sizeof(r.reply), en ? "Opening %s." : "Apro %s.", r.arg);
+            snprintf(r.reply, sizeof(r.reply), es ? "Abro %s." : en ? "Opening %s." : "Apro %s.", r.arg);
             s_session.clarify_opt[0][0] = 0; s_session.clarify_opt[1][0] = 0;
             return r;
         }
@@ -3134,11 +3160,11 @@ static anima_result_t l0_query(const char *input, bool en)
     r.confidence = conf;
     snprintf(r.intent, sizeof(r.intent), "%s", best->id);
 
-    const char *rep = en ? (best->reply_en ? best->reply_en : best->reply_it) : best->reply_it;
+    const char *rep = a_pick3(en, es, best->reply_it, best->reply_en, best->reply_es);
     switch (best->action) {
         case ANIMA_ACT_LAUNCH:
             snprintf(r.arg, sizeof(r.arg), "%s", app ? app : (best->arg ? best->arg : ""));
-            snprintf(r.reply, sizeof(r.reply), en ? "Opening %s." : "Apro %s.", r.arg);
+            snprintf(r.reply, sizeof(r.reply), es ? "Abro %s." : en ? "Opening %s." : "Apro %s.", r.arg);
             break;
         case ANIMA_ACT_SYSTEM:
             snprintf(r.arg, sizeof(r.arg), "%s", best->arg ? best->arg : "");
@@ -3550,7 +3576,7 @@ static bool foc_rebuild(const char *q, char *out, size_t cap, bool *correction)
     return true;
 }
 
-static int try_cascade(const char *q, bool en, anima_result_t *r)
+static int try_cascade(const char *q, bool en, bool es, anima_result_t *r)
 {
     char topic[160];
     int kind = a_topic_strip(q, topic, sizeof topic);  // 0 none, 1 formal, 2 conversational
@@ -3565,10 +3591,10 @@ static int try_cascade(const char *q, bool en, anima_result_t *r)
     // run L1 BEFORE L0 so a chatty opener can't be hijacked by a skill (e.g. "do you know…"->whoami).
     // Try the full phrase first (a card may carry it), then the bare topic. Lead-ins never name a command.
     if (kind == 2) {
-        if (nucleo_anima_l1_query(q, en, false, r))     A_CASCADE_HIT(topic);
-        if (nucleo_anima_l1_query(topic, en, false, r)) A_CASCADE_HIT(topic);
+        if (nucleo_anima_l1_query(q, en, es, false, r))     A_CASCADE_HIT(topic);
+        if (nucleo_anima_l1_query(topic, en, es, false, r)) A_CASCADE_HIT(topic);
     }
-    *r = l0_query(q, en);
+    *r = l0_query(q, en, es);
     if (r->tier != ANIMA_TIER_NONE) { mem_update(r); return 1; }
     // "vorrei sapere che ore sono" / "voglio sapere quanta batteria ho": the wrapper's desire verb ties the
     // live keyword with open_app and sinks L0's confidence. Re-ask L0 without it — live readings and answers
@@ -3577,7 +3603,7 @@ static int try_cascade(const char *q, bool en, anima_result_t *r)
         char nq[160]; a_norm_phrase(q, nq, sizeof nq);
         size_t wl = a_know_wrapper(nq);
         if (wl) {
-            anima_result_t lr = l0_query(nq + wl, en);
+            anima_result_t lr = l0_query(nq + wl, en, es);
             if (lr.tier != ANIMA_TIER_NONE && lr.action != ANIMA_ACT_LAUNCH && strcmp(lr.intent, "clarify") != 0) { *r = lr; mem_update(r); return 1; }
             memset(r, 0, sizeof *r);
         }
@@ -3600,11 +3626,11 @@ static int try_cascade(const char *q, bool en, anima_result_t *r)
     }
     // L1: FULL query first (preserves exact "cos'è X" / "what is X" ask matches), then the stripped
     // topic as a fallback (handles "cos'è LA fisica" / openers the full phrase wouldn't hit).
-    if (nucleo_anima_l1_query(q, en, false, r)) {
+    if (nucleo_anima_l1_query(q, en, es, false, r)) {
         if (kind && r->action != ANIMA_ACT_ANSWER) memset(r, 0, sizeof *r);
         else A_CASCADE_HIT(kind ? topic : q);
     }
-    if (kind && nucleo_anima_l1_query(topic, en, false, r)) {
+    if (kind && nucleo_anima_l1_query(topic, en, es, false, r)) {
         if (r->action != ANIMA_ACT_ANSWER) memset(r, 0, sizeof *r);
         else A_CASCADE_HIT(topic);
     }
@@ -3625,7 +3651,7 @@ static int try_cascade(const char *q, bool en, anima_result_t *r)
       } }
     if (kind && !names_proper && topic[0] && strncmp(topic, en ? "what" : "cos", en ? 4 : 3) != 0) {
         char canon[180]; snprintf(canon, sizeof canon, en ? "what is %s" : "cos e %s", topic);
-        if (nucleo_anima_l1_query(canon, en, false, r)) {
+        if (nucleo_anima_l1_query(canon, en, es, false, r)) {
             if (r->action != ANIMA_ACT_ANSWER) memset(r, 0, sizeof *r);
             else A_CASCADE_HIT(topic);
         }
@@ -3858,7 +3884,7 @@ static int a_dialogue_act(const char *q, bool en, anima_result_t *r)
         "non ho capito bene","non capisco","in che senso","puoi spiegare","puoi essere piu chiaro","cosa intendi",
         "explain better","i dont understand","dont understand","what do you mean","be clearer","explain again", NULL };
     if (nt <= 5 && a_has_phrase(nz, clar)) {
-        if (s_mem.last_topic[0] && nucleo_anima_l1_query(s_mem.last_topic, en, true, r)) { snprintf(r->state, sizeof(r->state), "followup"); return 1; }
+        if (s_mem.last_topic[0] && nucleo_anima_l1_query(s_mem.last_topic, en, false, true, r)) { snprintf(r->state, sizeof(r->state), "followup"); return 1; }
         snprintf(r->intent, sizeof(r->intent), "explain");
         snprintf(r->reply, sizeof(r->reply), en ? "Tell me which part and I'll try again." : "Dimmi quale parte e riprovo a spiegarla.");
         return 1;
@@ -3971,6 +3997,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     // English for en/es/fr/de and anything else (es/fr/de have no offline corpus — they must not fall to
     // Italian). The LLM paths get the REAL code via set_reply_lang below and can answer es/fr/de for real.
     bool en = !(lang && (lang[0] | 0x20) == 'i' && (lang[1] | 0x20) == 't');
+    bool es = a_lang_is_es(lang);   // Ruta A: Spanish tier flags (en stays the not-Italian floor)
     if (s_mem_only) {
         // Memory-only init: the rest of the cascade has no L1 and must not take the heap. Callers that can
         // tell "not ready" apart (nucleo_anima_memory_only) answer it themselves; this is the honest floor.
@@ -3980,7 +4007,8 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
         m.tier = ANIMA_TIER_NONE; m.action = ANIMA_ACT_NONE;
         snprintf(m.intent, sizeof m.intent, "not_ready");
         snprintf(m.state, sizeof m.state, "idle");
-        snprintf(m.reply, sizeof m.reply, "%s", en ? "The assistant is off while the web desktop is open."
+        snprintf(m.reply, sizeof m.reply, "%s", es ? "El asistente está desactivado mientras el escritorio web está abierto."
+                                                   : en ? "The assistant is off while the web desktop is open."
                                                    : "L'assistente è spento mentre il desktop web è aperto.");
         return m;
     }
@@ -4022,7 +4050,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     // person clarify below) must NOT index clarify_ans[2].
     if (s_session.clarify_l1) {
         int pick = a_pick_ordinal(input);
-        if (pick >= 0 && pick <= 1 && nucleo_anima_l1_read(s_session.clarify_ans[pick], en, &r)) {
+        if (pick >= 0 && pick <= 1 && nucleo_anima_l1_read(s_session.clarify_ans[pick], en, es, &r)) {
             s_session.clarify_l1 = false; r.from_memory = 1;
             snprintf(r.state, sizeof(r.state), "clarify");
             snprintf(s_mem.last_topic, sizeof(s_mem.last_topic), "%s", input);   // enable "tell me more"
@@ -4064,7 +4092,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
             // NB: not "skill" — it collides with "che skill hai" (a capabilities question, not a clarify pick).
         bool wantKnow = a_has_phrase(nz, w_know), wantDo = a_has_phrase(nz, w_do);
         if (wantKnow && !wantDo) {
-            if (nucleo_anima_l1_query(topic, en, false, &r)) {
+            if (nucleo_anima_l1_query(topic, en, es, false, &r)) {
                 a_offer_skill(&r, topic, en);
                 snprintf(r.state, sizeof(r.state), "clarify");
                 snprintf(s_mem.last_topic, sizeof(s_mem.last_topic), "%s", topic);
@@ -4086,7 +4114,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     // detail text. Makes the assistant feel conversational without any generation (two-level
     // retrieval: the same card carries a short reply and a longer detail).
     if (a_is_more_request(q) && s_mem.last_topic[0]) {
-        if (nucleo_anima_l1_query(s_mem.last_topic, en, true, &r)) {
+        if (nucleo_anima_l1_query(s_mem.last_topic, en, es, true, &r)) {
             snprintf(r.state, sizeof(r.state), "followup");
         } else {
             memset(&r, 0, sizeof(r));
@@ -4120,7 +4148,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     if (s_online_only) {
         bool avail = nucleo_anima_online_available();
         {   // the device's own answers first: the model cannot read the clock, the battery or open an app
-            anima_result_t lr = l0_query(q, en);
+            anima_result_t lr = l0_query(q, en, es);
             if (lr.tier != ANIMA_TIER_NONE && a_local_answer_q(&lr, q)) { r = lr; mem_update(&r); goto done; }
         }
         // CODE even in online-only: take the dedicated code path (code prompt, bigger token budget,
@@ -4153,7 +4181,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
         // the user typed expecting the cloud — and LABEL it so an offline reply is never mistaken for the
         // online model (the on-device twin of the web app's "Ripiego offline" rung).
         nucleo_anima_l1_set_online_brain(false);
-        if (try_cascade(q, en, &r) && r.action == ANIMA_ACT_ANSWER && r.reply[0]) {
+        if (try_cascade(q, en, es, &r) && r.action == ANIMA_ACT_ANSWER && r.reply[0]) {
             char body[sizeof r.reply];
             snprintf(body, sizeof body, "%s", r.reply);
             snprintf(r.reply, sizeof r.reply, "(offline) %s", body);
@@ -4317,7 +4345,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
         }
         if (shifted[0]) {
             nucleo_anima_l1_unload();                       // the reasoner builds its own KG of HVs; it needs the heap
-            if (nucleo_anima_hdc_reason(shifted, en ? "en" : "it", &r)) {
+            if (nucleo_anima_hdc_reason(shifted, es ? "es" : en ? "en" : "it", &r)) {
                 need_subj[0] = 0;                           // the reasoner re-aimed it on the subject: grounded
                 foc_remember(&r);                           // chain: the re-aimed turn becomes the new focus
                 snprintf(r.state, sizeof r.state, "followup");
@@ -4344,7 +4372,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
             char shifted[176];
             snprintf(shifted, sizeof shifted, "%s %s", q, s_session.frame_ent);
             nucleo_anima_l1_unload();                       // the reasoner builds its KG of HVs: needs the heap
-            if (nucleo_anima_hdc_reason(shifted, en ? "en" : "it", &r)) {
+            if (nucleo_anima_hdc_reason(shifted, es ? "es" : en ? "en" : "it", &r)) {
                 foc_remember(&r);
                 snprintf(r.state, sizeof r.state, "followup");
                 snprintf(r.corrected, sizeof r.corrected, "%s", shifted);   // show what was re-asked
@@ -4374,18 +4402,18 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
         if (!a_is_create_file(ctok, cnt)) {
             // TYPED FACET first: a precise "che lavoro faceva X / X è uomo o donna" beats a fuzzy L1 bio
             // and the KGE (categorical facets don't live in the holographic graph). Abstains on a miss.
-            if (nucleo_anima_facet(q, en, &r)) goto done;
+            if (nucleo_anima_facet(q, en, es, &r)) goto done;
             // NSPCG generative tier: a proof-carrying GENERATION for where/why/bridge questions ("dove si
             // trova X", "in che continente e X", "perche X e in Y", "come e collegato X a Y") — structured +
             // grounded, so it precedes the fuzzy L1, and it produces a NEW sentence the corpus never stored
             // with a self-verified proof (refuses if no grounded chain). It needs the contiguous heap for its
             // KG build, so reclaim L1's index FIRST — but ONLY when the query is actually NSPCG-shaped, so a
             // normal fact-question keeps its index for try_cascade below (a pcg refuse reloads it from SD).
-            if (nucleo_anima_pcg_detect(q, en ? "en" : "it")) {
+            if (nucleo_anima_pcg_detect(q, es ? "es" : en ? "en" : "it")) {
                 nucleo_anima_l1_unload();
-                if (nucleo_anima_pcg_generate(q, en ? "en" : "it", &r)) goto done;
+                if (nucleo_anima_pcg_generate(q, es ? "es" : en ? "en" : "it", &r)) goto done;
             }
-            if (nucleo_anima_hdc_reason(q, en ? "en" : "it", &r)) goto done;
+            if (nucleo_anima_hdc_reason(q, es ? "es" : en ? "en" : "it", &r)) goto done;
         }
     }
 
@@ -4398,7 +4426,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
         char rebuilt[176]; bool corr = false;
         if (foc_rebuild(q, rebuilt, sizeof rebuilt, &corr) && corr) {
             anima_result_t fr;
-            if (try_cascade(rebuilt, en, &fr) && fr.action != ANIMA_ACT_ANSWER && fr.tier != ANIMA_TIER_NONE) {
+            if (try_cascade(rebuilt, en, es, &fr) && fr.action != ANIMA_ACT_ANSWER && fr.tier != ANIMA_TIER_NONE) {
                 r = fr;
                 snprintf(r.state, sizeof r.state, "followup");
                 snprintf(r.corrected, sizeof r.corrected, "%s", rebuilt);
@@ -4443,7 +4471,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     }
 
     g_anima_phase = 0x03;                  // DIAG: try_cascade (L0/L1)
-    if (try_cascade(q, en, &r)) {
+    if (try_cascade(q, en, es, &r)) {
         // Self-improving knowledge: an L1 fact hit that was LEARNED without Grok gets re-vetted now that
         // a key is configured (confirm -> permanent, veto -> dropped). No-op for baked cards / no key /
         // offline. s_mem.last_topic is the bare topic L1 matched on.
@@ -4458,7 +4486,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
 #ifdef ANIMA_HOST
             && !getenv("ANIMA_NO_STITCH")          // A/B toggle for the fluency-grounded gate
 #endif
-            && nucleo_anima_l1_stitch(q, en, &r))
+            && nucleo_anima_l1_stitch(q, en, es, &r))
             trace_step(en ? "stitch: fuse spans" : "stitch: fondo frammenti");
         goto done;
     }
@@ -4473,7 +4501,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     g_anima_phase = 0x04;                  // DIAG: spellfix rescue
     if (plan.allow_spellfix) {
         char fixed[160];
-        if (a_spellfix(q, fixed, sizeof(fixed)) && try_cascade(fixed, en, &r)) {
+        if (a_spellfix(q, fixed, sizeof(fixed)) && try_cascade(fixed, en, es, &r)) {
             snprintf(r.corrected, sizeof(r.corrected), "%.*s", (int)sizeof(r.corrected) - 1, fixed);   // "ho inteso: …"
             goto done;
         }
@@ -4491,7 +4519,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     {
         char fullb[AP_DISPLAY_MAX];
         const char *full = (!a_is_followup_q(q) && a_person_unique(q, fullb, sizeof fullb)) ? fullb : NULL;
-        if (full && try_cascade(full, en, &r)) {
+        if (full && try_cascade(full, en, es, &r)) {
             snprintf(s_mem.last_topic, sizeof(s_mem.last_topic), "%s", full);   // "tell me more" follows the person
             mem_update(&r); s_session.dirty = true;
             goto done;
@@ -4508,7 +4536,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     // dati" miss — STOPPING the cascade so no later entity/recall tier answers a comparison with a random
     // bio. It returns false ONLY for a non-compositional query (then the cascade continues normally).
     g_anima_phase = 0x05;                  // DIAG: combinator tier
-    if (nucleo_anima_combinator(q, en ? "en" : "it", &r)) {
+    if (nucleo_anima_combinator(q, es ? "es" : en ? "en" : "it", &r)) {
         if (r.confidence > 0) { mem_update(&r); snprintf(s_mem.last_topic, sizeof(s_mem.last_topic), "%s", q); }
         s_session.dirty = true;
         goto done;
@@ -4527,7 +4555,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     g_anima_phase = 0x06;                  // DIAG: L1 unload (pre-HDC)
     nucleo_anima_l1_unload();
     g_anima_phase = 0x07;                  // DIAG: HDC deductive (kg_load_subgraph + kg_build malloc)
-    if (nucleo_anima_hdc_reason(q, en ? "en" : "it", &r)) {
+    if (nucleo_anima_hdc_reason(q, es ? "es" : en ? "en" : "it", &r)) {
         mem_update(&r);
         snprintf(s_mem.last_topic, sizeof(s_mem.last_topic), "%s", q);
         s_session.dirty = true;
@@ -4542,7 +4570,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
         char rebuilt[176];
         if (foc_rebuild(q, rebuilt, sizeof rebuilt, NULL)) {
             anima_result_t fr;
-            if (try_cascade(rebuilt, en, &fr)) {
+            if (try_cascade(rebuilt, en, es, &fr)) {
                 r = fr;
                 snprintf(r.state, sizeof r.state, "followup");
                 snprintf(r.corrected, sizeof r.corrected, "%s", rebuilt);  // show what we re-asked
@@ -4652,7 +4680,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
         if (online_llm && nucleo_anima_online_chat_ctx(q, ctx, nctx, en, &r)) {   // LLM-only; hybrid resolves the follow-up against the last topic's L1 card below
             snprintf(r.state, sizeof(r.state), "followup"); mem_update(&r); s_session.dirty = true; goto done;
         }
-        if (s_mem.last_topic[0] && nucleo_anima_l1_query(s_mem.last_topic, en, false, &r)) {
+        if (s_mem.last_topic[0] && nucleo_anima_l1_query(s_mem.last_topic, en, es, false, &r)) {
             // The previous topic's card only answers the fragment if it holds what the fragment asks:
             // "quando e nato" after "chi era leonardo da vinci" re-served a bio with no date in it.
             if (a_fragment_answered_by(q, r.reply)) {
@@ -4666,7 +4694,7 @@ anima_result_t nucleo_anima_query(const char *input, const char *lang)
     // Runs AFTER the typo rescue so a corrected launch/command isn't pre-empted by a fuzzy clarify.
     {
         long a1, a2;
-        if (nucleo_anima_l1_band(q, en, &r, &a1, &a2)) {
+        if (nucleo_anima_l1_band(q, en, es, &r, &a1, &a2)) {
             s_session.clarify_l1 = true; s_session.clarify_ans[0] = a1; s_session.clarify_ans[1] = a2;
             goto done;
         }
@@ -4736,11 +4764,12 @@ done: {
         if (r.tier == ANIMA_TIER_NONE && r.action == ANIMA_ACT_NONE && !r.awaiting && a_is_todo(q)) {
             r.tier = ANIMA_TIER_COMMAND; r.action = ANIMA_ACT_ANSWER; r.confidence = 60;
             snprintf(r.intent, sizeof(r.intent), "offer_reminder");
-            snprintf(r.reply, sizeof(r.reply), en ? "Want me to remind you? Tell me when, e.g. \"remind me of it tomorrow at 9\"."
+            snprintf(r.reply, sizeof(r.reply), es ? "¿Quieres que te lo recuerde? Dime cuándo, ej. «recuérdalo mañana a las 9»."
+                                                  : en ? "Want me to remind you? Tell me when, e.g. \"remind me of it tomorrow at 9\"."
                                                   : "Vuoi che te lo ricordi? Dimmi quando, es. «ricordamelo domani alle 9».");
         }
         if (r.tier == ANIMA_TIER_NONE && r.action == ANIMA_ACT_NONE && !r.awaiting && !r.reply[0])
-            snprintf(r.reply, sizeof r.reply, "%s", en ? "I don't know." : "Non lo so.");
+            snprintf(r.reply, sizeof r.reply, "%s", es ? "No lo sé." : en ? "I don't know." : "Non lo so.");
         if (replayed && r.action != ANIMA_ACT_NONE) { r.from_memory = 1; snprintf(r.state, sizeof(r.state), "followup"); }
         const char *domain = a_domain(&r);
         // Visible reasoning trace. A multi-step agent turn (compose-then-act) joins its steps with
@@ -4818,6 +4847,7 @@ int nucleo_anima_query_memory(const char *input, const char *lang, anima_result_
 {
     if (!s_ready || !input || !input[0] || !out) return 0;
     bool en = !(lang && (lang[0] | 0x20) == 'i' && (lang[1] | 0x20) == 't');   // same floor as nucleo_anima_query
+    bool es = a_lang_is_es(lang);
     char tok[A_MAX_TOKENS][A_TOK_LEN];
     int ntok = a_tokenize(input, tok);
     if (ntok == 0) return 0;
@@ -4825,7 +4855,7 @@ int nucleo_anima_query_memory(const char *input, const char *lang, anima_result_
     memset(r, 0, sizeof *r);
     trace_reset();
     content_reset();
-    int hit = tool_profile(input, tok, ntok, en, r) || tool_teach(input, tok, ntok, en, r);
+    int hit = tool_profile(input, tok, ntok, en, es, r) || tool_teach(input, tok, ntok, en, es, r);
     if (!hit && nucleo_anima_learn_recall(input, en, r)) {
         mem_update(r);
         snprintf(s_mem.last_topic, sizeof(s_mem.last_topic), "%s", input);
@@ -4878,6 +4908,7 @@ anima_verify_t nucleo_anima_verify_claim(const char *kind, const char *key, cons
     if (evidence && evcap > 0) evidence[0] = 0;
     if (!kind || !key) return ANIMA_VERIFY_UNKNOWN;
     bool en = (lang && (lang[0] == 'e' || lang[0] == 'E'));
+    bool esv = a_lang_is_es(lang);   // Ruta A (verify_claim internal)
 
     // NUMERIC: re-derive the expression on the device's exact math engine and compare.
     if (!strcmp(kind, "numeric")) {
@@ -4897,7 +4928,7 @@ anima_verify_t nucleo_anima_verify_claim(const char *kind, const char *key, cons
     if (!strcmp(kind, "fact")) {
         anima_result_t r; memset(&r, 0, sizeof r);
         bool ok = nucleo_anima_hdc_reason(key, en ? "en" : "it", &r) && r.reply[0];
-        if (!ok) { memset(&r, 0, sizeof r); ok = nucleo_anima_l1_query(key, en, false, &r) && r.reply[0] && r.confidence >= 78; }
+        if (!ok) { memset(&r, 0, sizeof r); ok = nucleo_anima_l1_query(key, en, esv, false, &r) && r.reply[0] && r.confidence >= 78; }
         if (!ok) return ANIMA_VERIFY_UNKNOWN;
         if (evidence) snprintf(evidence, (size_t)evcap, "%s", r.reply);
         if (!asserted || !asserted[0]) return ANIMA_VERIFY_UNKNOWN;

@@ -66,8 +66,8 @@ print(f"[akb5] encoder {H}x{D}  {len(cards)} cards")
 
 OUTDIR = os.environ.get("ANIMA_AKB5_DIR", os.path.join(A.ROOT, "models", "akb5"))
 os.makedirs(OUTDIR, exist_ok=True)
-MANIFEST = os.path.join(os.path.dirname(OUTDIR.rstrip("/\\")) or ".", "anima-it-akb5.bin") \
-    if "ANIMA_AKB5_DIR" in os.environ else os.path.join(A.ROOT, "models", "anima-it-akb5.bin")
+MANIFEST = os.environ.get("ANIMA_AKB5_MANIFEST") or (os.path.join(os.path.dirname(OUTDIR.rstrip("/\\")) or ".", "anima-it-akb5.bin")
+    if "ANIMA_AKB5_DIR" in os.environ else os.path.join(A.ROOT, "models", "anima-it-akb5.bin"))   # Ruta A: ANIMA_AKB5_MANIFEST points at e.g. models/anima-es-akb5.bin
 RAM_BUDGET = 18000          # per-shard centroid malloc cap (one shard resident at a time)
 DEDUP_COS = 0.97
 
@@ -90,11 +90,14 @@ def build_shard(ccards):
     """Build one AKB4 shard body (bytes) + its routing centroid (int8[D]) from a category's cards."""
     LABELS = A.to_labels(ccards)
     ans_off, blob = [], bytearray()
-    for act, arg, rit, ren, dit, den, _ in LABELS:
+    _has_es = any(l[6] or l[7] for l in LABELS)   # Ruta A: AKB6 shard when any card carries ES
+    for act, arg, rit, ren, dit, den, res, des, _ in LABELS:
         ans_off.append(len(blob))
         blob += struct.pack("<B", A.ACT[act]) + cstr(arg) + cstr(rit) + cstr(ren) + cstr(dit) + cstr(den)
+        if _has_es:
+            blob += cstr(res) + cstr(des)
     vecs, vlab = [], []
-    for li, (_, _, _, _, _, _, phrs) in enumerate(LABELS):
+    for li, (_, _, _, _, _, _, _, _, phrs) in enumerate(LABELS):
         kept = []
         for p in phrs:
             v = encode_unit(p)
@@ -127,7 +130,7 @@ def build_shard(ccards):
         n = int((cl == c).sum()); dir_off[c] = pos; dir_cnt[c] = n; pos += n
     answers_start = 16 + K * D + K * 8 + N * (D + 4)
     body = bytearray()
-    body += b"AKB3" + struct.pack("<III", D, K, N)
+    body += (b"AKB6" if _has_es else b"AKB3") + struct.pack("<III", D, K, N)
     body += q8(centroids).tobytes()
     for c in range(K): body += struct.pack("<II", int(dir_off[c]), int(dir_cnt[c]))
     stored = q8(vecs[order])

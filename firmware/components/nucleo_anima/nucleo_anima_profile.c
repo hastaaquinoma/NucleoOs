@@ -128,6 +128,19 @@ static const pat_t RECALL[] = {
     { "birthday","quando e il mio compleanno" }, { "birthday", "quando è il mio compleanno" },
     { "birthday","quando sono nato" }, { "birthday", "quando sono nata" }, { "birthday", "when is my birthday" },
     { "birthday","when's my birthday" }, { "birthday", "what's my birthday" },
+    // ES (Ruta A)
+    { "",        "que sabes de mi" }, { "", "qué sabes de mí" }, { "", "mi perfil" },
+    { "name",    "como me llamo" }, { "name", "cómo me llamo" }, { "name", "cual es mi nombre" },
+    { "name",    "cuál es mi nombre" }, { "name", "recuerdas mi nombre" },
+    { "age",     "cuantos anos tengo" }, { "age", "cuántos años tengo" }, { "age", "que edad tengo" },
+    { "age",     "qué edad tengo" },
+    { "city",    "donde vivo" }, { "city", "dónde vivo" }, { "city", "donde habito" },
+    { "city",    "en que ciudad vivo" }, { "city", "en qué ciudad vivo" },
+    { "job",     "cual es mi trabajo" }, { "job", "cuál es mi trabajo" }, { "job", "a que me dedico" },
+    { "job",     "en que trabajo" },
+    { "email",   "cual es mi correo" }, { "email", "cuál es mi correo" }, { "email", "cual es mi email" },
+    { "birthday","cuando es mi cumpleanos" }, { "birthday", "cuándo es mi cumpleaños" },
+    { "birthday","cuando naci" }, { "birthday", "cuándo nací" },
     { NULL, NULL },
 };
 
@@ -146,15 +159,31 @@ static const pat_t SET[] = {
     { "email",   "la mia mail è " }, { "email", "my email is " }, { "email", "my email address is " },
     { "birthday","il mio compleanno e " }, { "birthday", "il mio compleanno è " }, { "birthday", "sono nato il " },
     { "birthday","sono nata il " }, { "birthday", "my birthday is " }, { "birthday", "i was born on " },
+    // ES (Ruta A; unaccented forms are how the tiny keyboard types them)
+    { "name",    "me llamo " }, { "name", "mi nombre es " }, { "name", "puedes llamarme " },
+    { "name",    "llamame " }, { "name", "llámame " },
+    { "city",    "vivo en " }, { "city", "habito en " },
+    { "job",     "mi trabajo es " }, { "job", "trabajo como " }, { "job", "me dedico a " },
+    { "email",   "mi correo es " }, { "email", "mi email es " },
+    { "birthday","mi cumpleanos es " }, { "birthday", "mi cumpleaños es " }, { "birthday", "naci el " },
+    { "birthday","nací el " },
     { NULL, NULL },
 };
 
 // Age SET leads (the value is the first integer that follows, with an "anni/years/age" cue present).
-static const char *const AGE_SET[] = { "ho ", "i am ", "i'm ", "my age is ", NULL };
+static const char *const AGE_SET[] = { "ho ", "i am ", "i'm ", "my age is ", "tengo ", NULL };   // ES: "tengo 30 anos" (cue-checked below)
 
 // localized field label for the summary
-static const char *flabel(const char *f, bool en)
+static const char *flabel(const char *f, bool en, bool es)
 {
+    if (es) {
+        if (!strcmp(f, "name"))     return "nombre";
+        if (!strcmp(f, "age"))      return "edad";
+        if (!strcmp(f, "city"))     return "ciudad";
+        if (!strcmp(f, "job"))      return "trabajo";
+        if (!strcmp(f, "birthday")) return "cumpleaños";
+        return f;
+    }
     if (!strcmp(f, "name"))     return en ? "name" : "nome";
     if (!strcmp(f, "age"))      return en ? "age" : "età";
     if (!strcmp(f, "city"))     return en ? "city" : "città";
@@ -164,8 +193,17 @@ static const char *flabel(const char *f, bool en)
     return f;
 }
 
-static void reply_recall(anima_result_t *r, const char *field, const char *val, bool en)
+static void reply_recall(anima_result_t *r, const char *field, const char *val, bool en, bool es)
 {
+    if (es) {
+        if (!strcmp(field, "name"))      snprintf(r->reply, sizeof r->reply, "Te llamas %s.", val);
+        else if (!strcmp(field, "age"))  snprintf(r->reply, sizeof r->reply, "Tienes %s años.", val);
+        else if (!strcmp(field, "city")) snprintf(r->reply, sizeof r->reply, "Vives en %s.", val);
+        else if (!strcmp(field, "job"))  snprintf(r->reply, sizeof r->reply, "Tu trabajo: %s.", val);
+        else if (!strcmp(field, "email"))snprintf(r->reply, sizeof r->reply, "Tu correo es %s.", val);
+        else                             snprintf(r->reply, sizeof r->reply, "Tu cumpleaños es %s.", val);
+        return;
+    }
     if (!strcmp(field, "name"))      snprintf(r->reply, sizeof r->reply, en ? "Your name is %s." : "Ti chiami %s.", val);
     else if (!strcmp(field, "age"))  snprintf(r->reply, sizeof r->reply, en ? "You are %s years old." : "Hai %s anni.", val);
     else if (!strcmp(field, "city")) snprintf(r->reply, sizeof r->reply, en ? "You live in %s." : "Abiti a %s.", val);
@@ -174,12 +212,19 @@ static void reply_recall(anima_result_t *r, const char *field, const char *val, 
     else                             snprintf(r->reply, sizeof r->reply, en ? "Your birthday is %s." : "Il tuo compleanno è %s.", val);
 }
 
-static void reply_unset(anima_result_t *r, const char *field, bool en)
+static void reply_unset(anima_result_t *r, const char *field, bool en, bool es)
 {
+    if (es) {
+        if (!strcmp(field, "name"))
+            snprintf(r->reply, sizeof r->reply, "Todavía no sé tu nombre — ¡dímelo!");
+        else
+            snprintf(r->reply, sizeof r->reply, "Todavía no sé tu %s — ¡dímelo!", flabel(field, en, es));
+        return;
+    }
     if (!strcmp(field, "name"))
         snprintf(r->reply, sizeof r->reply, en ? "I don't know your name yet — tell me!" : "Non so ancora come ti chiami — dimmelo!");
     else
-        snprintf(r->reply, sizeof r->reply, en ? "I don't know your %s yet — tell me!" : "Non conosco ancora il tuo/la tua %s — dimmelo!", flabel(field, en));
+        snprintf(r->reply, sizeof r->reply, en ? "I don't know your %s yet — tell me!" : "Non conosco ancora il tuo/la tua %s — dimmelo!", flabel(field, en, es));
 }
 
 static void fill(anima_result_t *r, bool set)
@@ -191,22 +236,23 @@ static void fill(anima_result_t *r, bool set)
 }
 
 // Build the "what do you know about me" summary from whatever fields are set.
-static int do_summary(anima_result_t *r, bool en)
+static int do_summary(anima_result_t *r, bool en, bool es)
 {
     static const char *const ORDER[] = { "name", "age", "city", "job", "email", "birthday", NULL };
     char body[320]; int o = 0; int count = 0;
     for (int i = 0; ORDER[i]; i++) {
         char v[P_VAL];
         if (pget(ORDER[i], v, sizeof v)) {
-            int w = snprintf(body + o, sizeof(body) - o, "%s%s: %s", count ? ", " : "", flabel(ORDER[i], en), v);
+            int w = snprintf(body + o, sizeof(body) - o, "%s%s: %s", count ? ", " : "", flabel(ORDER[i], en, es), v);
             if (w > 0 && o + w < (int)sizeof(body)) o += w;
             count++;
         }
     }
     fill(r, false);
-    if (!count) snprintf(r->reply, sizeof r->reply, en ? "I don't know anything about you yet — tell me about yourself!"
+    if (!count) snprintf(r->reply, sizeof r->reply, es ? "Todavía no sé nada de ti — ¡cuéntame algo!"
+                                                       : en ? "I don't know anything about you yet — tell me about yourself!"
                                                        : "Non so ancora niente di te — raccontami qualcosa!");
-    else snprintf(r->reply, sizeof r->reply, en ? "Here's what I know about you: %s." : "Ecco cosa so di te: %s.", body);
+    else snprintf(r->reply, sizeof r->reply, es ? "Esto es lo que sé de ti: %s." : en ? "Here's what I know about you: %s." : "Ecco cosa so di te: %s.", body);
     return 1;
 }
 
@@ -218,13 +264,14 @@ static bool name_plausible(const char *v)
     while (p[n] && p[n] != ' ' && n < 23) { first[n] = (char)tolower((unsigned char)p[n]); n++; }
     first[n] = 0;
     static const char *const bad[] = { "quando","when","se","if","dopo","after","appena","once","piu","più",
-        "oggi","domani","stasera","ora","adesso","now","perche","perché","why","come","how","tra","fra","in", NULL };
+        "oggi","domani","stasera","ora","adesso","now","perche","perché","why","come","how","tra","fra","in",
+        "cuando","luego","despues","manana","ahora","hoy", NULL };
     for (int i = 0; bad[i]; i++) if (!strcmp(first, bad[i])) return false;
     int words = 1; for (const char *q = v; *q; q++) if (*q == ' ' && q[1] && q[1] != ' ') words++;
     return words <= 4;
 }
 
-int nucleo_anima_profile(const char *raw, bool en, anima_result_t *r)
+int nucleo_anima_profile(const char *raw, bool en, bool es, anima_result_t *r)
 {
     if (!raw || !*raw) return 0;
     // Collapse runs of whitespace to a single space (and trim) so a literal phrase match ("mi chiamo ")
@@ -242,16 +289,17 @@ int nucleo_anima_profile(const char *raw, bool en, anima_result_t *r)
     // 1) RECALL first (questions). A whole-profile summary, a per-field recall, or an honest "don't know yet".
     for (int i = 0; RECALL[i].lead; i++) {
         if (!strstr(lo, RECALL[i].lead)) continue;
-        if (RECALL[i].field[0] == 0) return do_summary(r, en);
+        if (RECALL[i].field[0] == 0) return do_summary(r, en, es);
         char v[P_VAL];
         fill(r, false);
-        if (pget(RECALL[i].field, v, sizeof v)) reply_recall(r, RECALL[i].field, v, en);
-        else reply_unset(r, RECALL[i].field, en);
+        if (pget(RECALL[i].field, v, sizeof v)) reply_recall(r, RECALL[i].field, v, en, es);
+        else reply_unset(r, RECALL[i].field, en, es);
         return 1;
     }
 
     // 2) AGE set: a first-person age cue + an "anni/years/age" word + a number -> store the number.
-    if ((strstr(lo, " anni") || strstr(lo, "years") || strstr(lo, "year old") || strstr(lo, "my age is"))) {
+    if ((strstr(lo, " anni") || strstr(lo, "years") || strstr(lo, "year old") || strstr(lo, "my age is")
+         || strstr(lo, " anos") || strstr(lo, " años"))) {
         for (int i = 0; AGE_SET[i]; i++) {
             const char *p = wb_find(lo, AGE_SET[i]);
             if (!p) continue;
@@ -259,7 +307,7 @@ int nucleo_anima_profile(const char *raw, bool en, anima_result_t *r)
             if (first_int(p, num, sizeof num) > 0 && atoi(num) > 0 && atoi(num) < 130) {
                 pset("age", num);
                 fill(r, true);
-                snprintf(r->reply, sizeof r->reply, en ? "Got it — you're %s." : "Ok, hai %s anni: me lo ricorderò.", num);
+                snprintf(r->reply, sizeof r->reply, es ? "Entendido — tienes %s años: lo recordaré." : en ? "Got it — you're %s." : "Ok, hai %s anni: me lo ricorderò.", num);
                 return 1;
             }
         }
@@ -275,7 +323,14 @@ int nucleo_anima_profile(const char *raw, bool en, anima_result_t *r)
         if (!strcmp(SET[i].field, "name") && !name_plausible(val)) continue;   // "chiamami quando arrivi" -> not a name
         pset(SET[i].field, val);
         fill(r, true);
-        if (!strcmp(SET[i].field, "name"))      snprintf(r->reply, sizeof r->reply, en ? "Nice to meet you, %s!" : "Piacere, %s!", val);
+        if (es) {
+            if (!strcmp(SET[i].field, "name"))      snprintf(r->reply, sizeof r->reply, "¡Encantado, %s!", val);
+            else if (!strcmp(SET[i].field, "city")) snprintf(r->reply, sizeof r->reply, "Entendido — vives en %s.", val);
+            else if (!strcmp(SET[i].field, "job"))  snprintf(r->reply, sizeof r->reply, "Entendido — tu trabajo: %s.", val);
+            else if (!strcmp(SET[i].field, "email"))snprintf(r->reply, sizeof r->reply, "Correo guardado: %s.", val);
+            else                                    snprintf(r->reply, sizeof r->reply, "Entendido — lo recordaré: %s.", val);
+        }
+        else if (!strcmp(SET[i].field, "name"))      snprintf(r->reply, sizeof r->reply, en ? "Nice to meet you, %s!" : "Piacere, %s!", val);
         else if (!strcmp(SET[i].field, "city")) snprintf(r->reply, sizeof r->reply, en ? "Got it — you live in %s." : "Ok, ricorderò che abiti a %s.", val);
         else if (!strcmp(SET[i].field, "job"))  snprintf(r->reply, sizeof r->reply, en ? "Got it — your job: %s." : "Ok, ricorderò il tuo lavoro: %s.", val);
         else if (!strcmp(SET[i].field, "email"))snprintf(r->reply, sizeof r->reply, en ? "Saved your email: %s." : "Ho salvato la tua email: %s.", val);

@@ -40,7 +40,8 @@ extern "C" {
 #include "esp_log.h"
 #include "esp_task_wdt.h"
 #include "hal/cache_hal.h"
-#include "mbedtls/sha256.h"
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1   // IDF6.x/TF-PSA: sha256 decls live under this gate
+#include "mbedtls/private/sha256.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"

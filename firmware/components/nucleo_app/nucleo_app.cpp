@@ -57,6 +57,18 @@ extern "C" {
 #include "nucleo_tcp.h"         // apps' TCP connections: closed with the app
 #include "nucleo_mic.h"         // apps' microphone: closed with the app
 #include "nucleo_extdisp.h"     // /api/screen?display=ext: the external panel, rebuilt from the internal one
+#include "nucleo_led.h"         // torch overlay: mirror the light on the WS2812 LED (GPIO21)
+
+// Native-app ABI shim: nap_exports.S references LGFXBase::getClipRect by mangled name.
+// M5GFX 0.2.36 made it inline (no out-of-line symbol) and changed long* -> int32_t*
+// params (same ABI size on ESP32-S3). Provide the new-mangled symbol here; the export
+// table keeps the OLD name (.Lnap_n64) so already-installed native apps still resolve.
+void nap_getcliprect_shim(lgfx::v1::LGFXBase *self, int32_t *x, int32_t *y, int32_t *w, int32_t *h)
+    __asm__("_ZN4lgfx2v18LGFXBase11getClipRectEPiS2_S2_S2_");
+__attribute__((used)) void nap_getcliprect_shim(lgfx::v1::LGFXBase *self, int32_t *x, int32_t *y, int32_t *w, int32_t *h)
+{
+    self->getClipRect(x, y, w, h);
+}
 
 // Network info (resolved at link; declared here for the stub screen, no component dep).
 extern "C" const char *nucleo_setup_mode(void);
@@ -1169,8 +1181,8 @@ const char *nucleo_app_active_id(void) { return s_active >= 0 ? s_apps[s_active]
 
 // Global flashlight overlay (G0 quick-tap). Unlike opening the Torch app, this paints a solid light
 // panel over WHATEVER is on screen and, when dismissed, restores it exactly — your place in any app,
-// the launcher, or the Control Center is never disturbed. On a Cardputer the LCD is the only light
-// emitter, so "max light" = every subpixel on at 100% backlight. Colour + level are the Torch app's
+// the launcher, or the Control Center is never disturbed. "Max light" = every subpixel on at
+// 100% backlight, with the WS2812 LED mirroring the colour (torch_on below). Colour + level are the Torch app's
 // (white / 100% until you pick otherwise there): a dim red set for the night stays a dim red here.
 extern "C" void nucleo_torch_overlay_style(unsigned short *col, int *pct);   // app_torch.cpp
 static unsigned short s_torch_col = 0xFFFF;
@@ -1179,6 +1191,7 @@ static void torch_off(void)
     if (!s_torch) return;
     ESP_LOGW("torch", "off");
     s_torch = false;
+    nucleo_led_off();                                                       // WS2812 follows the overlay light
     nucleo_app_set_brightness(s_torch_prev_bright);                       // give the user's level back
     d.fillScreen(BG);                                                    // wipe white before the layer below repaints
     s_dirty = true; s_chrome_dirty = true; s_hint_dirty = true;          // force whatever was underneath back on screen
@@ -1191,6 +1204,10 @@ static void torch_on(void)
     ESP_LOGW("torch", "on (bright %d -> %d)", s_torch_prev_bright, pct);
     s_torch = true;
     nucleo_app_set_brightness(pct);
+    {   // mirror the overlay colour on the WS2812 LED, scaled by the same level
+        unsigned r = ((s_torch_col >> 11) & 31) * 255 / 31, g = ((s_torch_col >> 5) & 63) * 255 / 63, b = (s_torch_col & 31) * 255 / 31;
+        nucleo_led_rgb((uint8_t)(r * pct / 100), (uint8_t)(g * pct / 100), (uint8_t)(b * pct / 100));
+    }
     s_dirty = true;                                                      // the run loop paints the white overlay
 }
 static void toggle_torch(void) { if (s_torch) torch_off(); else torch_on(); }

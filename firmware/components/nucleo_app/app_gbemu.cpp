@@ -396,7 +396,7 @@ struct EState {
     int      slow_secs;      // consecutive sub-50fps seconds, for the one-way relief debounce
     // The on-card trace, aggregated: one line per TRACE_WIN seconds instead of an fopen/append/fclose
     // every second — each of those is a FAT update on the SD bus in the middle of a frame (a visible
-    // hitch) and a wake of the card on a 120 mAh battery. Averages keep the picture; min keeps the dips.
+    // hitch) and a wake of the card on a small battery. Averages keep the picture; min keeps the dips.
     int      tw_n, tw_fps_sum, tw_fps_min, tw_cpu_sum, tw_blit_sum, tw_aud_sum, tw_sd_sum, tw_fe_sum;
     uint32_t tw_miss;
     uint32_t tw_gaps;        // the speaker's queue ran dry this window (clicks)

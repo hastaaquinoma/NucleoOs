@@ -62,17 +62,34 @@ static mbedtls_ctr_drbg_context _libssh2_mbedtls_ctr_drbg;
  * mbedTLS backend: Generic functions
  */
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+/* mbedTLS 4/TF-PSA-Crypto removed the entropy module; seed the DRBG from PSA random. */
+#include <psa/crypto.h>
+static int _libssh2_mbedtls_entropy_psa(void *ctx, unsigned char *buf, size_t len)
+{
+    (void)ctx;
+    return psa_generate_random(buf, len) == PSA_SUCCESS ? 0 : -1;
+}
+#endif
+
 void
 _libssh2_mbedtls_init(void)
 {
     int ret;
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    psa_crypto_init();
+    mbedtls_ctr_drbg_init(&_libssh2_mbedtls_ctr_drbg);
+    ret = mbedtls_ctr_drbg_seed(&_libssh2_mbedtls_ctr_drbg,
+                                _libssh2_mbedtls_entropy_psa, NULL, NULL, 0);
+#else
     mbedtls_entropy_init(&_libssh2_mbedtls_entropy);
     mbedtls_ctr_drbg_init(&_libssh2_mbedtls_ctr_drbg);
 
     ret = mbedtls_ctr_drbg_seed(&_libssh2_mbedtls_ctr_drbg,
                                 mbedtls_entropy_func,
                                 &_libssh2_mbedtls_entropy, NULL, 0);
+#endif
     if(ret)
         mbedtls_ctr_drbg_free(&_libssh2_mbedtls_ctr_drbg);
 }
@@ -81,7 +98,9 @@ void
 _libssh2_mbedtls_free(void)
 {
     mbedtls_ctr_drbg_free(&_libssh2_mbedtls_ctr_drbg);
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
     mbedtls_entropy_free(&_libssh2_mbedtls_entropy);
+#endif
 }
 
 int
@@ -102,6 +121,248 @@ _libssh2_mbedtls_safe_free(void *buf, size_t len)
         _libssh2_explicit_zero(buf, len);
 
     mbedtls_free(buf);
+}
+
+/*******************************************************************/
+/*
+ * mbedTLS backend: PK helpers — portable across mbedTLS 3.x and 4.x/TF-PSA-Crypto.
+ *
+ * NucleoOS IDF 6.1 migration: mbedTLS 4 removed mbedtls_pk_get_type(),
+ * mbedtls_pk_rsa()/mbedtls_pk_ec() accessors, MBEDTLS_PK_RSA/MBEDTLS_PK_ECKEY and the
+ * RNG arguments of mbedtls_pk_parse_key{,file}. The parsed key now lives in a PSA slot:
+ * identify it via mbedtls_pk_get_psa_attributes() and recover key material with
+ * psa_export_key() (RSA pair -> PKCS#1 DER, ECC pair -> SEC1 DER), decoded below.
+ * On mbedTLS 3.x the original calls are used unchanged.
+ */
+
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+#include <psa/crypto.h>
+#include <mbedtls/asn1.h>
+#endif
+
+static int
+_libssh2_mbedtls_pk_parse_keyfile(mbedtls_pk_context *pk,
+                                  const char *path, const char *pwd)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    (void)0;
+    return mbedtls_pk_parse_keyfile(pk, path, pwd);
+#elif MBEDTLS_VERSION_NUMBER >= 0x03000000
+    return mbedtls_pk_parse_keyfile(pk, path, pwd,
+                                    mbedtls_ctr_drbg_random,
+                                    &_libssh2_mbedtls_ctr_drbg);
+#else
+    return mbedtls_pk_parse_keyfile(pk, path, pwd);
+#endif
+}
+
+static int
+_libssh2_mbedtls_pk_parse_key(mbedtls_pk_context *pk,
+                              const unsigned char *key, size_t keylen,
+                              const unsigned char *pwd, size_t pwdlen)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    return mbedtls_pk_parse_key(pk, key, keylen, pwd, pwdlen);
+#elif MBEDTLS_VERSION_NUMBER >= 0x03000000
+    return mbedtls_pk_parse_key(pk, key, keylen, pwd, pwdlen,
+                                mbedtls_ctr_drbg_random,
+                                &_libssh2_mbedtls_ctr_drbg);
+#else
+    return mbedtls_pk_parse_key(pk, key, keylen, pwd, pwdlen);
+#endif
+}
+
+static int
+_libssh2_mbedtls_pk_is_rsa(const mbedtls_pk_context *pk)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    return mbedtls_pk_get_key_type(pk) == PSA_KEY_TYPE_RSA_KEY_PAIR;
+#else
+    return mbedtls_pk_get_type(pk) == MBEDTLS_PK_RSA;
+#endif
+}
+
+static int
+_libssh2_mbedtls_pk_is_eckey(const mbedtls_pk_context *pk)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    psa_key_type_t type = mbedtls_pk_get_key_type(pk);
+    return PSA_KEY_TYPE_IS_KEY_PAIR(type) && PSA_KEY_TYPE_IS_ECC(type);
+#else
+    return mbedtls_pk_get_type(pk) == MBEDTLS_PK_ECKEY;
+#endif
+}
+
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+/* Read one DER INTEGER TLV into an MPI; *pp advances past it. */
+static int
+mbed_der_read_mpi(unsigned char **pp, const unsigned char *end,
+                  mbedtls_mpi *mpi)
+{
+    size_t len;
+    if(mbedtls_asn1_get_tag(pp, end, &len, MBEDTLS_ASN1_INTEGER))
+        return -1;
+    if(!len || *pp + len > end)
+        return -1;
+    if(mbedtls_mpi_read_binary(mpi, *pp, len))
+        return -1;
+    *pp += len;
+    return 0;
+}
+
+/* Export an RSA key pair from its PSA slot (PKCS#1 DER) into an rsa_context. */
+static int
+mbed_pk_export_rsa(const mbedtls_pk_context *pk, mbedtls_rsa_context *rsa)
+{
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    unsigned char *buf = NULL;
+    size_t len = 0;
+    unsigned char *p;
+    const unsigned char *end, *seq_end;
+    mbedtls_mpi *fields[8];
+    mbedtls_mpi version;
+    int i, rc = -1;
+
+    if(mbedtls_pk_get_psa_attributes(pk, PSA_KEY_USAGE_EXPORT, &attr))
+        return -1;
+    if(psa_get_key_type(&attr) != PSA_KEY_TYPE_RSA_KEY_PAIR)
+        return -1;
+
+    buf = mbedtls_calloc(1, 4096);          /* RSAPrivateKey for <=4096-bit keys */
+    if(!buf)
+        return -1;
+    if(psa_export_key(psa_get_key_id(&attr), buf, 4096, &len) != PSA_SUCCESS)
+        goto done;
+
+    p = buf; end = buf + len;
+    if(mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_SEQUENCE))
+        goto done;
+    seq_end = p + len;
+    if(seq_end > end)
+        goto done;
+
+    mbedtls_mpi_init(&version);
+    if(mbed_der_read_mpi(&p, seq_end, &version))
+        { mbedtls_mpi_free(&version); goto done; }
+    mbedtls_mpi_free(&version);
+
+    fields[0] = &rsa->MBEDTLS_PRIVATE(N);
+    fields[1] = &rsa->MBEDTLS_PRIVATE(E);
+    fields[2] = &rsa->MBEDTLS_PRIVATE(D);
+    fields[3] = &rsa->MBEDTLS_PRIVATE(P);
+    fields[4] = &rsa->MBEDTLS_PRIVATE(Q);
+    fields[5] = &rsa->MBEDTLS_PRIVATE(DP);
+    fields[6] = &rsa->MBEDTLS_PRIVATE(DQ);
+    fields[7] = &rsa->MBEDTLS_PRIVATE(QP);
+    for(i = 0; i < 8; i++)
+        if(mbed_der_read_mpi(&p, seq_end, fields[i]))
+            goto done;
+
+    rsa->MBEDTLS_PRIVATE(len) = mbedtls_mpi_size(&rsa->MBEDTLS_PRIVATE(N));
+    if(mbedtls_rsa_check_privkey(rsa) == 0)
+        rc = 0;
+done:
+    if(buf) {
+        mbedtls_platform_zeroize(buf, 4096);
+        mbedtls_free(buf);
+    }
+    return rc;
+}
+
+/* Export an ECC key pair from its PSA slot (SEC1 DER) into an ecdsa_context
+ * (assumed already mbedtls_ecdsa_init()ed). Q is recomputed as d*G. */
+static int
+mbed_pk_export_ec(const mbedtls_pk_context *pk, mbedtls_ecdsa_context *ec)
+{
+    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+    mbedtls_ecp_group_id grp_id;
+    unsigned char *buf = NULL;
+    size_t len = 0, plen = 0;
+    unsigned char *p;
+    const unsigned char *end, *seq_end;
+    int rc = -1;
+
+    if(mbedtls_pk_get_psa_attributes(pk, PSA_KEY_USAGE_EXPORT, &attr))
+        return -1;
+    if(!PSA_KEY_TYPE_IS_ECC(psa_get_key_type(&attr)) ||
+       PSA_KEY_TYPE_ECC_GET_FAMILY(psa_get_key_type(&attr)) != PSA_ECC_FAMILY_SECP_R1)
+        return -1;
+    switch(psa_get_key_bits(&attr)) {
+    case 256: grp_id = MBEDTLS_ECP_DP_SECP256R1; break;
+    case 384: grp_id = MBEDTLS_ECP_DP_SECP384R1; break;
+    case 521: grp_id = MBEDTLS_ECP_DP_SECP521R1; break;
+    default:  return -1;
+    }
+
+    buf = mbedtls_calloc(1, 256);           /* SEC1 for P-521 is ~150 bytes */
+    if(!buf)
+        return -1;
+    if(psa_export_key(psa_get_key_id(&attr), buf, 256, &len) != PSA_SUCCESS)
+        goto done;
+
+    p = buf; end = buf + len;
+    if(mbedtls_asn1_get_tag(&p, end, &len, MBEDTLS_ASN1_SEQUENCE))
+        goto done;
+    seq_end = p + len;
+    if(seq_end > end)
+        goto done;
+    {
+        mbedtls_mpi version;
+        mbedtls_mpi_init(&version);
+        if(mbed_der_read_mpi(&p, seq_end, &version)) {
+            mbedtls_mpi_free(&version);
+            goto done;
+        }
+        mbedtls_mpi_free(&version);
+    }
+    if(mbedtls_asn1_get_tag(&p, seq_end, &plen, MBEDTLS_ASN1_OCTET_STRING))
+        goto done;
+    if(plen == 0 || p + plen > seq_end)
+        goto done;
+
+    if(mbedtls_ecp_group_load(&ec->MBEDTLS_PRIVATE(grp), grp_id))
+        goto done;
+    if(mbedtls_mpi_read_binary(&ec->MBEDTLS_PRIVATE(d), p, plen))
+        goto done;
+    if(mbedtls_ecp_mul(&ec->MBEDTLS_PRIVATE(grp),
+                       &ec->MBEDTLS_PRIVATE(Q),
+                       &ec->MBEDTLS_PRIVATE(d),
+                       &ec->MBEDTLS_PRIVATE(grp).MBEDTLS_PRIVATE(G),
+                       mbedtls_ctr_drbg_random, &_libssh2_mbedtls_ctr_drbg))
+        goto done;
+    if(mbedtls_ecp_check_privkey(&ec->MBEDTLS_PRIVATE(grp),
+                                 &ec->MBEDTLS_PRIVATE(d)) == 0)
+        rc = 0;
+done:
+    if(buf) {
+        mbedtls_platform_zeroize(buf, 256);
+        mbedtls_free(buf);
+    }
+    return rc;
+}
+#endif /* MBEDTLS_VERSION_NUMBER >= 0x04000000 */
+
+static int
+_libssh2_mbedtls_pk_rsa_copy(const mbedtls_pk_context *pk,
+                             mbedtls_rsa_context *rsa)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    return mbed_pk_export_rsa(pk, rsa);
+#else
+    mbedtls_rsa_copy(rsa, mbedtls_pk_rsa(pk));
+    return 0;
+#endif
+}
+
+static int
+_libssh2_mbedtls_pk_ec_to_ecdsa(const mbedtls_pk_context *pk,
+                                mbedtls_ecdsa_context *ec)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    return mbed_pk_export_ec(pk, ec);
+#else
+    return mbedtls_ecdsa_from_keypair(ec, mbedtls_pk_ec(pk)) == 0 ? 0 : -1;
+#endif
 }
 
 int
@@ -462,8 +723,6 @@ _libssh2_mbedtls_rsa_new_private(libssh2_rsa_ctx **rsa,
 {
     int ret;
     mbedtls_pk_context pkey;
-    mbedtls_rsa_context *pk_rsa;
-
     *rsa = (libssh2_rsa_ctx *) LIBSSH2_ALLOC(session, sizeof(libssh2_rsa_ctx));
     if(!*rsa)
         return -1;
@@ -475,14 +734,10 @@ _libssh2_mbedtls_rsa_new_private(libssh2_rsa_ctx **rsa,
 #endif
     mbedtls_pk_init(&pkey);
 
-#if MBEDTLS_VERSION_NUMBER >= 0x03000000
-    ret = mbedtls_pk_parse_keyfile(&pkey, filename, (char *)passphrase,
-                                   mbedtls_ctr_drbg_random,
-                                   &_libssh2_mbedtls_ctr_drbg);
-#else
-    ret = mbedtls_pk_parse_keyfile(&pkey, filename, (char *)passphrase);
-#endif
-    if(ret || mbedtls_pk_get_type(&pkey) != MBEDTLS_PK_RSA) {
+    ret = _libssh2_mbedtls_pk_parse_keyfile(&pkey, filename,
+                                            (char *)passphrase);
+    if(ret || !_libssh2_mbedtls_pk_is_rsa(&pkey) ||
+       _libssh2_mbedtls_pk_rsa_copy(&pkey, *rsa)) {
         mbedtls_pk_free(&pkey);
         mbedtls_rsa_free(*rsa);
         LIBSSH2_FREE(session, *rsa);
@@ -490,8 +745,6 @@ _libssh2_mbedtls_rsa_new_private(libssh2_rsa_ctx **rsa,
         return -1;
     }
 
-    pk_rsa = mbedtls_pk_rsa(pkey);
-    mbedtls_rsa_copy(*rsa, pk_rsa);
     mbedtls_pk_free(&pkey);
 
     return 0;
@@ -506,7 +759,6 @@ _libssh2_mbedtls_rsa_new_private_frommemory(libssh2_rsa_ctx **rsa,
 {
     int ret;
     mbedtls_pk_context pkey;
-    mbedtls_rsa_context *pk_rsa;
     void *filedata_nullterm;
     size_t pwd_len;
 
@@ -527,20 +779,14 @@ _libssh2_mbedtls_rsa_new_private_frommemory(libssh2_rsa_ctx **rsa,
     mbedtls_pk_init(&pkey);
 
     pwd_len = passphrase ? strlen((const char *)passphrase) : 0;
-#if MBEDTLS_VERSION_NUMBER >= 0x03000000
-    ret = mbedtls_pk_parse_key(&pkey, (unsigned char *)filedata_nullterm,
-                               filedata_len + 1,
-                               passphrase, pwd_len,
-                               mbedtls_ctr_drbg_random,
-                               &_libssh2_mbedtls_ctr_drbg);
-#else
-    ret = mbedtls_pk_parse_key(&pkey, (unsigned char *)filedata_nullterm,
+    ret = _libssh2_mbedtls_pk_parse_key(&pkey,
+                               (unsigned char *)filedata_nullterm,
                                filedata_len + 1,
                                passphrase, pwd_len);
-#endif
     _libssh2_mbedtls_safe_free(filedata_nullterm, filedata_len);
 
-    if(ret || mbedtls_pk_get_type(&pkey) != MBEDTLS_PK_RSA) {
+    if(ret || !_libssh2_mbedtls_pk_is_rsa(&pkey) ||
+       _libssh2_mbedtls_pk_rsa_copy(&pkey, *rsa)) {
         mbedtls_pk_free(&pkey);
         mbedtls_rsa_free(*rsa);
         LIBSSH2_FREE(session, *rsa);
@@ -548,8 +794,6 @@ _libssh2_mbedtls_rsa_new_private_frommemory(libssh2_rsa_ctx **rsa,
         return -1;
     }
 
-    pk_rsa = mbedtls_pk_rsa(pkey);
-    mbedtls_rsa_copy(*rsa, pk_rsa);
     mbedtls_pk_free(&pkey);
 
     return 0;
@@ -746,10 +990,9 @@ _libssh2_mbedtls_pub_priv_key(LIBSSH2_SESSION *session,
 {
     unsigned char *key = NULL, *mth = NULL;
     size_t keylen = 0, mthlen = 0;
-    int ret;
-    mbedtls_rsa_context *rsa;
+    int ret = 0;
 
-    if(mbedtls_pk_get_type(pkey) != MBEDTLS_PK_RSA) {
+    if(!_libssh2_mbedtls_pk_is_rsa(pkey)) {
         mbedtls_pk_free(pkey);
         return _libssh2_error(session, LIBSSH2_ERROR_FILE,
                               "Key type not supported");
@@ -765,8 +1008,13 @@ _libssh2_mbedtls_pub_priv_key(LIBSSH2_SESSION *session,
         ret = -1;
     }
 
-    rsa = mbedtls_pk_rsa(*pkey);
-    key = gen_publickey_from_rsa(session, rsa, &keylen);
+    {
+        mbedtls_rsa_context rsa_tmp;
+        mbedtls_rsa_init(&rsa_tmp);
+        if(_libssh2_mbedtls_pk_rsa_copy(pkey, &rsa_tmp) == 0)
+            key = gen_publickey_from_rsa(session, &rsa_tmp, &keylen);
+        mbedtls_rsa_free(&rsa_tmp);
+    }
     if(!key) {
         ret = -1;
     }
@@ -802,15 +1050,9 @@ _libssh2_mbedtls_pub_priv_keyfile(LIBSSH2_SESSION *session,
     int ret;
 
     mbedtls_pk_init(&pkey);
-#if MBEDTLS_VERSION_NUMBER >= 0x03000000
-    ret = mbedtls_pk_parse_keyfile(&pkey, privatekey, passphrase,
-                                   mbedtls_ctr_drbg_random,
-                                   &_libssh2_mbedtls_ctr_drbg);
-#else
-    ret = mbedtls_pk_parse_keyfile(&pkey, privatekey, passphrase);
-#endif
+    ret = _libssh2_mbedtls_pk_parse_keyfile(&pkey, privatekey, passphrase);
     if(ret) {
-        mbedtls_strerror(ret, (char *)buf, sizeof(buf));
+        snprintf(buf, sizeof(buf), "mbedtls error %d", ret);  /* mbedtls_strerror(): removed in mbedTLS 4 */
         mbedtls_pk_free(&pkey);
         return _libssh2_error(session, LIBSSH2_ERROR_FILE, buf);
     }
@@ -852,23 +1094,14 @@ _libssh2_mbedtls_pub_priv_keyfilememory(LIBSSH2_SESSION *session,
     mbedtls_pk_init(&pkey);
 
     pwd_len = passphrase ? strlen((const char *)passphrase) : 0;
-#if MBEDTLS_VERSION_NUMBER >= 0x03000000
-    ret = mbedtls_pk_parse_key(&pkey,
-                               (unsigned char *)privatekeydata_nullterm,
-                               privatekeydata_len + 1,
-                               (const unsigned char *)passphrase, pwd_len,
-                               mbedtls_ctr_drbg_random,
-                               &_libssh2_mbedtls_ctr_drbg);
-#else
-    ret = mbedtls_pk_parse_key(&pkey,
+    ret = _libssh2_mbedtls_pk_parse_key(&pkey,
                                (unsigned char *)privatekeydata_nullterm,
                                privatekeydata_len + 1,
                                (const unsigned char *)passphrase, pwd_len);
-#endif
     _libssh2_mbedtls_safe_free(privatekeydata_nullterm, privatekeydata_len);
 
     if(ret) {
-        mbedtls_strerror(ret, (char *)buf, sizeof(buf));
+        snprintf(buf, sizeof(buf), "mbedtls error %d", ret);  /* mbedtls_strerror(): removed in mbedTLS 4 */
         mbedtls_pk_free(&pkey);
         return _libssh2_error(session, LIBSSH2_ERROR_FILE, buf);
     }
@@ -1081,13 +1314,23 @@ _libssh2_mbedtls_ecdh_gen_k(_libssh2_bn **k,
         goto cleanup;
     }
 
-    if(mbedtls_ecdh_compute_shared(&privkey->MBEDTLS_PRIVATE(grp), *k,
-                                   &pubkey,
-                                   &privkey->MBEDTLS_PRIVATE(d),
-                                   mbedtls_ctr_drbg_random,
-                                   &_libssh2_mbedtls_ctr_drbg)) {
-        rc = -1;
-        goto cleanup;
+    /* IDF 6.x / TF-PSA-Crypto removed the legacy mbedtls_ecdh_* API (ecdh.h gone);
+     * ECDH is just scalar multiplication: shared = d * Q_peer, K = X coordinate. */
+    {
+        mbedtls_ecp_point shared;
+        int erc;
+        mbedtls_ecp_point_init(&shared);
+        erc = mbedtls_ecp_mul(&privkey->MBEDTLS_PRIVATE(grp), &shared,
+                              &privkey->MBEDTLS_PRIVATE(d), &pubkey,
+                              mbedtls_ctr_drbg_random,
+                              &_libssh2_mbedtls_ctr_drbg);
+        if(!erc)
+            erc = mbedtls_mpi_copy(*k, &shared.MBEDTLS_PRIVATE(X));
+        mbedtls_ecp_point_free(&shared);
+        if(erc) {
+            rc = -1;
+            goto cleanup;
+        }
     }
 
     if(mbedtls_ecp_check_privkey(&privkey->MBEDTLS_PRIVATE(grp), *k))
@@ -1169,18 +1412,10 @@ _libssh2_mbedtls_parse_eckey(libssh2_ecdsa_ctx **ctx,
 
     pwd_len = pwd ? strlen((const char *) pwd) : 0;
 
-#if MBEDTLS_VERSION_NUMBER >= 0x03000000
-    if(mbedtls_pk_parse_key(pkey, data, data_len, pwd, pwd_len,
-                            mbedtls_ctr_drbg_random,
-                            &_libssh2_mbedtls_ctr_drbg))
-
+    if(_libssh2_mbedtls_pk_parse_key(pkey, data, data_len, pwd, pwd_len))
         goto failed;
-#else
-    if(mbedtls_pk_parse_key(pkey, data, data_len, pwd, pwd_len))
-        goto failed;
-#endif
 
-    if(mbedtls_pk_get_type(pkey) != MBEDTLS_PK_ECKEY)
+    if(!_libssh2_mbedtls_pk_is_eckey(pkey))
         goto failed;
 
     *ctx = LIBSSH2_ALLOC(session, sizeof(libssh2_ecdsa_ctx));
@@ -1190,7 +1425,7 @@ _libssh2_mbedtls_parse_eckey(libssh2_ecdsa_ctx **ctx,
 
     mbedtls_ecdsa_init(*ctx);
 
-    if(mbedtls_ecdsa_from_keypair(*ctx, mbedtls_pk_ec(*pkey)) == 0)
+    if(_libssh2_mbedtls_pk_ec_to_ecdsa(pkey, *ctx) == 0)
         return 0;
 
 failed:

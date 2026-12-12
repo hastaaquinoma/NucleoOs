@@ -1,8 +1,8 @@
 // Release signatures. See include/fwsig.h and docs/release-signing.md.
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include "fwsig.h"
-#include "mbedtls/ecdsa.h"
-#include "mbedtls/ecp.h"
+#include "mbedtls/private/ecdsa.h"
+#include "mbedtls/private/ecp.h"
 #include <stdio.h>
 #include <string.h>
 

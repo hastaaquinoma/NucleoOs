@@ -99,6 +99,32 @@ static FILE     *s_idx;            // kept open; vectors/answers streamed from i
 // SHARD and reuse the entire proven load+search per shard. Defaults to the flat index; restored after a
 // sharded query. s_shard_path holds the transient shard path the router builds.
 static const char *s_idx_path = IDX_PATH;
+// Ruta A pack selection: the ES pack (anima-es-*) is preferred when the OS lang is Spanish
+// AND its files exist on SD; otherwise the Italian pack serves (replies follow en/es flags).
+static char        s_enc_path[128] = ENC_PATH;
+static char        s_akb5_manifest[128] = NUCLEO_SD_MOUNT "/data/anima/anima-it-akb5.bin";
+static char        s_akb5_dir[128] = NUCLEO_SD_MOUNT "/data/anima/akb5/";
+static const char *s_flat_path = IDX_PATH;
+static bool        s_pack_es = false;   // ES pack selected (encoder path is anima-es-*)
+static bool        s_has_es = false;    // the currently open index is AKB6 (records carry reply_es/detail_es)
+static bool file_exists(const char *path) { FILE *f = fopen(path, "rb"); if (f) { fclose(f); return true; } return false; }
+static void l1_select_pack(const char *lang)
+{
+    bool es = lang && (lang[0] | 0x20) == 'e' && (lang[1] | 0x20) == 's';
+    s_pack_es = es;
+    if (!es) return;
+    snprintf(s_enc_path, sizeof s_enc_path, NUCLEO_SD_MOUNT "/data/anima/anima-es-encoder.bin");
+    // Flat index: ES pack if present, else the IT index (the AKB6 reader handles both magics).
+    if (file_exists(NUCLEO_SD_MOUNT "/data/anima/anima-es-index.bin")) {
+        s_flat_path = NUCLEO_SD_MOUNT "/data/anima/anima-es-index.bin";
+        s_idx_path = s_flat_path;
+    }
+    // AKB5: ES manifest+shards in their own dir (never collide with the IT shards); else IT set.
+    if (file_exists(NUCLEO_SD_MOUNT "/data/anima/anima-es-akb5.bin")) {
+        snprintf(s_akb5_manifest, sizeof s_akb5_manifest, NUCLEO_SD_MOUNT "/data/anima/anima-es-akb5.bin");
+        snprintf(s_akb5_dir, sizeof s_akb5_dir, NUCLEO_SD_MOUNT "/data/anima/akb5-es/");
+    }
+}
 static char        s_shard_path[192];
 static bool        s_akb5_on  = false;   // a valid AKB5 manifest is present (probed once at init)
 static bool        s_in_akb5  = false;   // reentrancy guard: true while the router searches a shard
@@ -347,7 +373,8 @@ static bool load_index(void)
     L1_COUNT(s_ct_load);
     s_idx = fopen(s_idx_path, "rb");
     if (!s_idx) return false;
-    char magic[4]; if (fread(magic,1,4,s_idx)!=4 || memcmp(magic,"AKB3",4)) { fclose(s_idx); s_idx=NULL; return false; }
+    char magic[4]; if (fread(magic,1,4,s_idx)!=4 || (memcmp(magic,"AKB3",4) && memcmp(magic,"AKB6",4))) { fclose(s_idx); s_idx=NULL; return false; }
+    s_has_es = (memcmp(magic,"AKB6",4) == 0);   // Ruta A: AKB6 records append reply_es|detail_es after detail_en
     uint32_t d = rd_u32(s_idx); s_K = rd_u32(s_idx); s_N = rd_u32(s_idx);
     if (d != s_D || s_K == 0 || s_K > 1024 || s_N == 0) { fclose(s_idx); s_idx=NULL; return false; }
     size_t ctrd_sz = (size_t)s_K * s_D;
@@ -443,8 +470,12 @@ static bool open_encoder(void)
     if (s_enc_map) return true;
     if (map_encoder_from_flash()) return true;
     if (s_enc) { fclose(s_enc); s_enc = NULL; }   // leak-proof: never overwrite an already-open FD
-    s_enc = fopen(ENC_PATH, "rb");
-    if (!s_enc) { ESP_LOGW(TAG, "no encoder (flash partition or %s) — L1 disabled", ENC_PATH); return false; }
+    s_enc = fopen(s_enc_path, "rb");
+    if (!s_enc && s_pack_es) {   // ES pack absent on this SD -> serve the IT encoder (embeddings still work)
+        s_enc = fopen(ENC_PATH, "rb");
+        if (s_enc) ESP_LOGW(TAG, "no ES encoder (%s) — falling back to the IT encoder", s_enc_path);
+    }
+    if (!s_enc) { ESP_LOGW(TAG, "no encoder (flash partition or %s) — L1 disabled", s_enc_path); return false; }
     char magic[4];
     if (fread(magic,1,4,s_enc)!=4 || memcmp(magic,"ANE2",4)) { ESP_LOGW(TAG,"bad encoder magic"); fclose(s_enc); s_enc=NULL; return false; }
     s_H = rd_u32(s_enc); s_D = rd_u32(s_enc);
@@ -456,8 +487,9 @@ static bool open_encoder(void)
     return true;
 }
 
-bool nucleo_anima_l1_init_encoder(void)
+bool nucleo_anima_l1_init_encoder(const char *lang)
 {
+    l1_select_pack(lang);
     s_enc_only = open_encoder();
     ESP_LOGI(TAG, "encoder-only %s (retrieval off) free=%u largest=%u", s_enc_only ? "ready" : "ABSENT",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
@@ -465,8 +497,9 @@ bool nucleo_anima_l1_init_encoder(void)
     return s_enc_only;
 }
 
-bool nucleo_anima_l1_init(void)
+bool nucleo_anima_l1_init(const char *lang)
 {
+    l1_select_pack(lang);
     s_ready = false;
     HLOG(TAG, "init free=%u min=%u largest=%u",
          (unsigned)heap_caps_get_free_size(MALLOC_CAP_DEFAULT),
@@ -593,23 +626,25 @@ void nucleo_anima_l1_set_external_brain(bool on)
     if (!nucleo_anima_l1_serving()) nucleo_anima_l1_unload();
 }
 
-// Read the AKB3 answer record at `ansoff` into `out`:
+// Read the AKB3/AKB6 answer record at `ansoff` into `out`:
 //   u8 action | cstr arg | cstr reply_it | cstr reply_en | cstr detail_it | cstr detail_en
+//   [AKB6 only: cstr reply_es | cstr detail_es]
 // want_detail returns the longer drill-down text (0 if the card has none). The caller sets
 // confidence/budget. Factored out so the query, the clarify band, and the pick all share it.
-static int l1_read_answer(long ansoff, bool en, bool want_detail, anima_result_t *out)
+static int l1_read_answer(long ansoff, bool en, bool es, bool want_detail, anima_result_t *out)
 {
     if (ansoff < 0 || fseek(s_idx, ansoff, SEEK_SET) != 0) return 0;
     uint8_t act = 0; if (fread(&act, 1, 1, s_idx) != 1) return 0;
-    char arg[24], rit[384], ren[384], dit[384], den[384];   // reply buffers match result.reply[384] (was 256 -> clipped mid-word)
+    char arg[24], rit[384], ren[384], dit[384], den[384], res[384] = "", des[384] = "";   // reply buffers match result.reply[384] (was 256 -> clipped mid-word)
     if (rd_cstr(s_idx, arg, sizeof(arg)) || rd_cstr(s_idx, rit, sizeof(rit)) || rd_cstr(s_idx, ren, sizeof(ren)) ||
         rd_cstr(s_idx, dit, sizeof(dit)) || rd_cstr(s_idx, den, sizeof(den))) return 0;
+    if (s_has_es && (rd_cstr(s_idx, res, sizeof(res)) || rd_cstr(s_idx, des, sizeof(des)))) return 0;
     const char *rep;
     if (want_detail) {
-        rep = (en && den[0]) ? den : (dit[0] ? dit : (en && ren[0]) ? ren : rit);
-        if (!((en && den[0]) || dit[0])) return 0;     // no extra detail on this card
+        rep = (es && des[0]) ? des : (en && den[0]) ? den : (dit[0] ? dit : (es && res[0]) ? res : (en && ren[0]) ? ren : rit);
+        if (!((es && des[0]) || (en && den[0]) || dit[0])) return 0;     // no extra detail on this card
     } else {
-        rep = (en && ren[0]) ? ren : rit;
+        rep = (es && res[0]) ? res : (en && ren[0]) ? ren : rit;
     }
     memset(out, 0, sizeof(*out));
     out->tier = ANIMA_TIER_FACT;
@@ -668,11 +703,11 @@ static bool l1_qualifier(const char *query, char *out, int cap)
 // one of them is right. So a candidate must clear the same scope guard the answer path uses, AND
 // must mention the question's qualifier.
 // `out` gets its first clause — the text shown in the "did you mean" prompt.
-static bool l1_band_option(long ansoff, const char *query, bool en, char *out, int cap)
+static bool l1_band_option(long ansoff, const char *query, bool en, bool es, char *out, int cap)
 {
     static anima_result_t cand;       // static on purpose: two anima_result_t on an MCU stack is ~3 KB
     out[0] = 0;
-    if (!l1_read_answer(ansoff, en, false, &cand)) return false;
+    if (!l1_read_answer(ansoff, en, es, false, &cand)) return false;
     if (cand.action != ANIMA_ACT_ANSWER) return false;
     if (query && query[0]) {
         if (!l1_scope_covered(query, cand.reply)) return false;
@@ -1303,7 +1338,7 @@ static bool l1_entity_exact_covered(const char *query, const char *reply)
     return salient >= 1 && covered == salient;
 }
 
-int nucleo_anima_l1_query(const char *text, bool en, bool want_detail, anima_result_t *out)
+int nucleo_anima_l1_query(const char *text, bool en, bool es, bool want_detail, anima_result_t *out)
 {
     g_anima_stage = 0xC0;                          // DIAG: entered the L1 semantic tier
     // RAM policy: the offline brain stands down for this query when a stronger one is answering
@@ -1318,7 +1353,7 @@ int nucleo_anima_l1_query(const char *text, bool en, bool want_detail, anima_res
     // Transparent AKB5 routing: when a category-sharded manifest is present, EVERY caller (and the
     // stitch/band that follow) is served from the right shard with no change at the call sites. The
     // router re-enters this function once per shard with s_in_akb5 set, so those run the flat search.
-    if (s_akb5_on && !s_in_akb5) return nucleo_anima_l1_akb5_query(text, en, want_detail, out);
+    if (s_akb5_on && !s_in_akb5) return nucleo_anima_l1_akb5_query(text, en, es, want_detail, out);
     if (!s_ready || !text || !ensure_index()) return 0;     // reload the index on demand if it was freed
     g_anima_stage = 0xC8;                          // DIAG: flat L1 search (index resident, encoding)
     int8_t *qv = s_l1s->qv;
@@ -1522,7 +1557,7 @@ int nucleo_anima_l1_query(const char *text, bool en, bool want_detail, anima_res
 
     // 3) read the winning bilingual answer record from SD NOW, so the rescue can corroborate the match
     //    lexically (and the person-shard low-floor can verify entity coverage) before accepting.
-    if (!l1_read_answer(best_ansoff, en, want_detail, out)) return 0;
+    if (!l1_read_answer(best_ansoff, en, es, want_detail, out)) return 0;
 
     // Absolute floor. EXCEPTION: the person.bin shard, where a bare "chi è <surname>" lands below the
     // normal rescue floor because the card carries only the full name. Lower it to L1_PERSON_FLOOR there,
@@ -1588,7 +1623,7 @@ int nucleo_anima_l1_query(const char *text, bool en, bool want_detail, anima_res
 // (margin < MARGIN), fill `out` with a "did you mean X or Y?" question and hand back the two
 // answer offsets so the caller can resolve the pick. Returns 0 (caller refuses honestly) otherwise.
 // Safe by construction: a clarify is a question, never an asserted fact -> zero false positives.
-int nucleo_anima_l1_band(const char *query, bool en, anima_result_t *out, long *ans1, long *ans2)
+int nucleo_anima_l1_band(const char *query, bool en, bool es, anima_result_t *out, long *ans1, long *ans2)
 {
     if (!s_ready || s_band.a1 < 0 || s_band.a2 < 0) return 0;
     if (!nucleo_anima_l1_serving()) return 0;       // stood down: never reload the index just to offer a guess
@@ -1604,8 +1639,8 @@ int nucleo_anima_l1_band(const char *query, bool en, anima_result_t *out, long *
     // (l1_band_option). Without the second half an off-topic near-tie offered nonsense as a choice,
     // which is a fabrication with extra steps: "did you mean 1) the largest hot desert…?" asserts that
     // one of the two IS the answer.
-    if (!l1_band_option(s_band.a1, query, en, la, sizeof(la))) return 0;
-    if (!l1_band_option(s_band.a2, query, en, lb, sizeof(lb))) return 0;
+    if (!l1_band_option(s_band.a1, query, en, es, la, sizeof(la))) return 0;
+    if (!l1_band_option(s_band.a2, query, en, es, lb, sizeof(lb))) return 0;
     memset(out, 0, sizeof(*out));
     out->tier = ANIMA_TIER_FACT;
     out->action = ANIMA_ACT_ANSWER;
@@ -1620,11 +1655,11 @@ int nucleo_anima_l1_band(const char *query, bool en, anima_result_t *out, long *
 }
 
 // Resolve a clarify pick: read the full answer at `ansoff` (one of the two offered offsets).
-int nucleo_anima_l1_read(long ansoff, bool en, anima_result_t *out)
+int nucleo_anima_l1_read(long ansoff, bool en, bool es, anima_result_t *out)
 {
     // The pick arrives on the NEXT turn; the index may have been unloaded in between (an app opened,
     // the online stand-down) — l1_read_answer would fseek a closed FILE*. Reopen the band's index first.
-    if (!s_ready || !ensure_index() || !l1_read_answer(ansoff, en, false, out)) return 0;
+    if (!s_ready || !ensure_index() || !l1_read_answer(ansoff, en, es, false, out)) return 0;
     out->confidence = 75;                        // a confirmed choice, not a raw cosine score
     return 1;
 }
@@ -1772,7 +1807,7 @@ static bool l1_span_new(char *out, size_t cap, const char *buf, const char *span
     return out[0] != 0;
 }
 
-int nucleo_anima_l1_stitch(const char *query, bool en, anima_result_t *io)
+int nucleo_anima_l1_stitch(const char *query, bool en, bool es, anima_result_t *io)
 {
     if (!s_ready || !io || io->action != ANIMA_ACT_ANSWER) return 0;
     long a1 = s_band.a1, a2 = s_band.a2; float c2 = s_band.c2;
@@ -1790,7 +1825,7 @@ int nucleo_anima_l1_stitch(const char *query, bool en, anima_result_t *io)
     // lead in other words used to slip past l1_head_in and make MOSAICO repeat itself.
     anima_result_t d;
     char span[400];
-    if (l1_read_answer(a1, en, /*want_detail*/true, &d) && d.reply[0] && !l1_head_in(buf, d.reply)
+    if (l1_read_answer(a1, en, es, /*want_detail*/true, &d) && d.reply[0] && !l1_head_in(buf, d.reply)
         && l1_lang_agrees(buf, d.reply) && l1_span_new(span, sizeof span, buf, d.reply)) {
         char ec = buf[strlen(buf) - 1];
         const char *glue = (ec == '.' || ec == '!' || ec == '?') ? " " : ". ";
@@ -1804,7 +1839,7 @@ int nucleo_anima_l1_stitch(const char *query, bool en, anima_result_t *io)
     // can change an object's motion." Two correct cards, one unreadable answer.
     if (a2 >= 0 && a2 != a1 && c2 >= stitch_c2) {
         anima_result_t r2;
-        if (l1_read_answer(a2, en, /*want_detail*/false, &r2) && r2.action == ANIMA_ACT_ANSWER && r2.reply[0]
+        if (l1_read_answer(a2, en, es, /*want_detail*/false, &r2) && r2.action == ANIMA_ACT_ANSWER && r2.reply[0]
             && l1_shares_token(query, r2.reply) && l1_scope_covered(query, r2.reply) && !l1_head_in(buf, r2.reply)
             && l1_lang_agrees(buf, r2.reply) && l1_span_new(span, sizeof span, buf, r2.reply)) {
             char ec = buf[strlen(buf) - 1];
@@ -1858,7 +1893,7 @@ int nucleo_anima_l1_encode(const char *text, int8_t *out, int cap)
 bool nucleo_anima_l1_akb5_available(void)
 {
     if (!s_ready) return false;
-    FILE *f = fopen(AKB5_MANIFEST, "rb"); if (!f) return false;
+    FILE *f = fopen(s_akb5_manifest, "rb"); if (!f) return false;
     char mg[4]; uint32_t d = 0; bool ok = (fread(mg, 1, 4, f) == 4 && memcmp(mg, "AKB5", 4) == 0);
     if (ok) d = rd_u32(f);
     fclose(f);
@@ -1868,10 +1903,10 @@ bool nucleo_anima_l1_akb5_available(void)
 // AKB5 sharded query. Streams the manifest centroids, ranks shards by their best query·centroid, then
 // searches the top AKB5_PROBE shards via nucleo_anima_l1_query (full search+gate). Keeps the highest-
 // confidence answer. Restores the flat index path on exit. Returns 1 if a shard answered above the gate.
-int nucleo_anima_l1_akb5_query(const char *text, bool en, bool want_detail, anima_result_t *out)
+int nucleo_anima_l1_akb5_query(const char *text, bool en, bool es, bool want_detail, anima_result_t *out)
 {
     if (!s_ready || !text) return 0;
-    FILE *f = fopen(AKB5_MANIFEST, "rb"); if (!f) return 0;
+    FILE *f = fopen(s_akb5_manifest, "rb"); if (!f) return 0;
     char mg[4]; if (fread(mg, 1, 4, f) != 4 || memcmp(mg, "AKB5", 4) != 0) { fclose(f); return 0; }
     uint32_t D = rd_u32(f), ns = rd_u32(f);
     if (D != s_D || ns == 0 || ns > AKB5_MAXSHARD) { fclose(f); return 0; }
@@ -1944,11 +1979,11 @@ int nucleo_anima_l1_akb5_query(const char *text, bool en, bool want_detail, anim
         if (bi < 0) break;
         if (getenv("ANIMA_AKB5_TRACE")) fprintf(stderr, "[akb5]  -> probe #%d: %s (route=%.3f)\n", pick+1, tab[bi].name, bv);
         tab[bi].best = -3.0f;                 // consume this shard
-        snprintf(s_shard_path, sizeof s_shard_path, "%s%s", AKB5_SHARDDIR, tab[bi].name);
+        snprintf(s_shard_path, sizeof s_shard_path, "%s%s", s_akb5_dir, tab[bi].name);
         s_idx_path = s_shard_path; nucleo_anima_l1_unload();    // reload L1 from this shard
         g_anima_stage = 0xC5;                      // DIAG: about to query a shard (re-entrant flat)
         anima_result_t tmp; memset(&tmp, 0, sizeof tmp);
-        if (nucleo_anima_l1_query(text, en, want_detail, &tmp) && tmp.confidence > best_conf) {
+        if (nucleo_anima_l1_query(text, en, es, want_detail, &tmp) && tmp.confidence > best_conf) {
             best_conf = tmp.confidence; best = tmp; answered = 1;
             snprintf(best_name, sizeof best_name, "%s", tab[bi].name);
             win.c1 = s_band.c1; win.c2 = s_band.c2; win.a1 = s_band.a1; win.a2 = s_band.a2; win.person = s_band.person;
@@ -1963,17 +1998,17 @@ int nucleo_anima_l1_akb5_query(const char *text, bool en, bool want_detail, anim
     // searching that shard a second time. On a miss, leave the best near-miss shard resident with its band;
     // with none at all, restore the flat default.
     if (answered) {
-        snprintf(s_shard_path, sizeof s_shard_path, "%s%s", AKB5_SHARDDIR, best_name);
+        snprintf(s_shard_path, sizeof s_shard_path, "%s%s", s_akb5_dir, best_name);
         s_idx_path = s_shard_path; nucleo_anima_l1_unload();
         ensure_index();                        // stitch reads the winner's records straight from s_idx
         s_band.c1 = win.c1; s_band.c2 = win.c2; s_band.a1 = win.a1; s_band.a2 = win.a2; s_band.person = win.person;
         *out = best;
     } else if (near.a1 >= 0) {
-        snprintf(s_shard_path, sizeof s_shard_path, "%s%s", AKB5_SHARDDIR, near.name);
+        snprintf(s_shard_path, sizeof s_shard_path, "%s%s", s_akb5_dir, near.name);
         s_idx_path = s_shard_path; nucleo_anima_l1_unload();   // the band's ensure_index() loads THIS shard
         s_band.c1 = near.c1; s_band.c2 = near.c2; s_band.a1 = near.a1; s_band.a2 = near.a2; s_band.person = near.person;
     } else {
-        s_idx_path = IDX_PATH; nucleo_anima_l1_unload();
+        s_idx_path = s_flat_path; nucleo_anima_l1_unload();
         s_band.a1 = s_band.a2 = -1; s_band.c1 = s_band.c2 = -2.0f;
     }
     s_qv_ready = false;

@@ -1,2 +1,2 @@
 dependencies:
-  espressif/esp_tinyusb: "^1.4.0"
+  espressif/esp_tinyusb: "^3.0.0"   # 1.x tusb_msc_storage uses the pre-6.x esp_vfs_fat_register API

@@ -11,7 +11,9 @@
       "photo",
       "images",
       "pictures",
-      "gallery"
+      "gallery",
+      "fotos",
+      "galeria"
     ],
     "paint": [
       "paint",
@@ -20,7 +22,10 @@
       "disegnare",
       "pittura",
       "draw",
-      "painting"
+      "painting",
+      "dibujo",
+      "dibujar",
+      "pintar"
     ],
     "notepad": [
       "note",
@@ -32,7 +37,9 @@
       "notes",
       "text",
       "write",
-      "notepad"
+      "notepad",
+      "bloc de notas",
+      "anotaciones"
     ],
     "file-commander": [
       "file",
@@ -42,7 +49,9 @@
       "esplora",
       "documents",
       "folders",
-      "commander"
+      "commander",
+      "documentos",
+      "explorador"
     ],
     "media-player": [
       "musica",
@@ -53,14 +62,16 @@
       "music",
       "songs",
       "song",
-      "player"
+      "player",
+      "canciones"
     ],
     "radio": [
       "radio",
       "radioline",
       "stazione",
       "fm",
-      "station"
+      "station",
+      "emisora"
     ],
     "video-player": [
       "video",
@@ -69,7 +80,8 @@
       "film",
       "videos",
       "movie",
-      "movies"
+      "movies",
+      "peliculas"
     ],
     "spreadsheet": [
       "excel",
@@ -80,13 +92,15 @@
       "tabelle",
       "celle",
       "sheet",
-      "csv"
+      "csv",
+      "hoja de calculo"
     ],
     "calculator": [
       "calcolatrice",
       "calcoli",
       "calculator",
-      "math"
+      "math",
+      "calculadora"
     ],
     "terminal": [
       "terminale",
@@ -95,13 +109,15 @@
       "console",
       "prompt",
       "bash",
-      "cli"
+      "cli",
+      "consola"
     ],
     "clock": [
       "orologio",
       "sveglia",
       "clock",
-      "alarm"
+      "alarm",
+      "reloj"
     ],
     "chrono": [
       "cronometro",
@@ -126,7 +142,8 @@
       "appuntamenti",
       "eventi",
       "calendar",
-      "events"
+      "events",
+      "citas"
     ],
     "settings": [
       "impostazioni",
@@ -135,21 +152,25 @@
       "opzioni",
       "settings",
       "options",
-      "config"
+      "config",
+      "ajustes",
+      "configuracion"
     ],
     "browser": [
       "browser",
       "naviga",
       "navigatore",
       "navigare",
-      "navigazione"
+      "navigazione",
+      "navegador"
     ],
     "tasks": [
       "tasks",
       "task",
       "attivita",
       "compiti",
-      "todo"
+      "todo",
+      "tareas"
     ],
     "system-monitor": [
       "monitor",
@@ -157,13 +178,15 @@
       "stato",
       "prestazioni",
       "status",
-      "resources"
+      "resources",
+      "recursos"
     ],
     "ir-remote": [
       "telecomando",
       "infrarossi",
       "remote",
-      "infrared"
+      "infrared",
+      "control remoto"
     ],
     "log-viewer": [
       "log",
@@ -205,7 +228,8 @@
       "stt",
       "transcription",
       "speech to text",
-      "dictation"
+      "dictation",
+      "dictado"
     ],
     "recycle-bin": [
       "cestino",
@@ -213,13 +237,15 @@
       "spazzatura",
       "trash",
       "recycle",
-      "bin"
+      "bin",
+      "papelera"
     ],
     "updates": [
       "aggiornamenti",
       "aggiorna",
       "update",
-      "updates"
+      "updates",
+      "actualizaciones"
     ],
     "dosbox": [
       "dos",
@@ -234,7 +260,8 @@
       "game",
       "giocare",
       "partita",
-      "multiplayer"
+      "multiplayer",
+      "juegos"
     ],
     "arcade": [
       "arcade",
@@ -269,7 +296,8 @@
       "facts",
       "my facts",
       "my data",
-      "knowledge"
+      "knowledge",
+      "mis datos"
     ],
     "ethernet": [
       "ethernet",
@@ -280,7 +308,8 @@
       "cablata",
       "arp",
       "wired",
-      "cable"
+      "cable",
+      "red cableada"
     ],
     "ble": [
       "ble",
@@ -302,7 +331,9 @@
       "previsioni",
       "weather",
       "forecast",
-      "che tempo fa"
+      "che tempo fa",
+      "tiempo",
+      "pronostico"
     ],
     "mail": [
       "mail",
@@ -314,7 +345,9 @@
       "manda mail",
       "scrivi mail",
       "send mail",
-      "smtp"
+      "smtp",
+      "correo",
+      "correo electronico"
     ],
     "unit-converter": [
       "convertitore",
@@ -325,7 +358,8 @@
       "convert",
       "converter",
       "unita di misura",
-      "unit converter"
+      "unit converter",
+      "convertidor"
     ],
     "authenticator": [
       "authenticator",
@@ -336,7 +370,8 @@
       "codici",
       "verifica",
       "codes",
-      "mfa"
+      "mfa",
+      "autenticador"
     ],
     "contacts": [
       "contatti",
@@ -372,7 +407,8 @@
       "qrcode",
       "codice qr",
       "barcode",
-      "qr code"
+      "qr code",
+      "codigo qr"
     ],
     "ssh": [
       "ssh",
@@ -386,7 +422,8 @@
       "fido",
       "webauthn",
       "chiavi",
-      "sicurezza"
+      "sicurezza",
+      "claves"
     ],
     "wifi-scanner": [
       "scanner wifi",
@@ -395,7 +432,8 @@
       "wifi scanner",
       "access point",
       "sniff",
-      "scanner"
+      "scanner",
+      "escaner"
     ],
     "video-studio": [
       "studio video",
@@ -410,7 +448,8 @@
       "parola chiave",
       "wake word",
       "voice manager",
-      "addestra voce"
+      "addestra voce",
+      "comandos de voz"
     ],
     "archive-manager": [
       "archivio",
@@ -419,7 +458,8 @@
       "comprimi",
       "archive",
       "unzip",
-      "archivi"
+      "archivi",
+      "gestor de archivos"
     ],
     "agent": [
       "agente",
@@ -441,6 +481,11 @@
       "comunita",
       "server discord",
       "supporto community"
+    ],
+    "store": [
+      "store",
+      "tienda",
+      "negozio"
     ]
   },
   "notes": {

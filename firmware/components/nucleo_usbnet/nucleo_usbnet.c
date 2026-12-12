@@ -125,11 +125,13 @@ void nucleo_usbnet_start(void)
     s_net_str[5] = s_mac_str;
 
     const tinyusb_config_t tcfg = {
-        .device_descriptor = NULL,
-        .string_descriptor = s_net_str,
-        .string_descriptor_count = sizeof(s_net_str) / sizeof(s_net_str[0]),
-        .external_phy = false,
-        .configuration_descriptor = s_net_cfg,
+        .descriptor = {
+            .device = NULL,
+            .string = s_net_str,
+            .string_count = sizeof(s_net_str) / sizeof(s_net_str[0]),
+            .full_speed_config = s_net_cfg,
+        },
+        .phy = { .skip_setup = false },             // internal PHY (was .external_phy=false)
     };
     ESP_LOGW(TAG, "usbnet: installing tinyusb driver...");
     if (tinyusb_driver_install(&tcfg) != ESP_OK) { ESP_LOGE(TAG, "tinyusb install failed"); s_failed = true; return; }
@@ -137,7 +139,7 @@ void nucleo_usbnet_start(void)
     ESP_LOGW(TAG, "usbnet: tinyusb_net_init...");
     tinyusb_net_config_t net_cfg = { .on_recv_callback = usb_recv_cb };
     memcpy(net_cfg.mac_addr, s_usb_mac, 6);
-    if (tinyusb_net_init(TINYUSB_USBDEV_0, &net_cfg) != ESP_OK) { ESP_LOGE(TAG, "tinyusb_net init failed"); s_failed = true; return; }
+    if (tinyusb_net_init(&net_cfg) != ESP_OK) { ESP_LOGE(TAG, "tinyusb_net init failed"); s_failed = true; return; }   // esp_tinyusb 3.x: single config arg
     ESP_LOGW(TAG, "usbnet: net_init ok, creating esp_netif...");
     // Ensure the TCP/IP stack + default event loop exist. When Wi-Fi is up these are already done;
     // in USB-web mode we SKIP Wi-Fi (to reclaim ~48 KB), so usbnet must bring them up itself. Both are

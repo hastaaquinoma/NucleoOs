@@ -257,7 +257,7 @@ export async function localAgentEngine() {
 
 // Browser-safe translation-request detector (mirror of firmware nucleo_anima_translate_is_request and the
 // Node twin — but no fs). Italian-vowel fold + the same 0-FP triggers (verb / "come si dice" frame / noun+lang).
-const FOLD = { 'à':'a','á':'a','â':'a','è':'e','é':'e','ê':'e','ì':'i','í':'i','î':'i','ò':'o','ó':'o','ô':'o','ù':'u','ú':'u','û':'u' };
+const FOLD = { 'à':'a','á':'a','â':'a','è':'e','é':'e','ê':'e','ì':'i','í':'i','î':'i','ò':'o','ó':'o','ô':'o','ù':'u','ú':'u','û':'u','ñ':'n','ü':'u' };   // +ES (Ruta A)
 function toks(raw) {
   const out = []; let cur = '';
   for (const ch of String(raw || '')) {
@@ -268,7 +268,7 @@ function toks(raw) {
   if (cur && out.length < 24) out.push(cur);
   return out;
 }
-const FRAMES = [['come','si','dice'], ['come','si','dicono'], ['how','do','you','say'], ['how','do','i','say'], ['how','to','say']];
+const FRAMES = [['come','si','dice'], ['come','si','dicono'], ['how','do','you','say'], ['how','do','i','say'], ['how','to','say'], ['como','se','dice']];   // +ES (Ruta A)
 export function isTranslateRequest(raw) {
   const t = toks(raw);
   if (!t.length) return false;
@@ -276,7 +276,7 @@ export function isTranslateRequest(raw) {
   for (const w of t) {
     if (w.startsWith('traduc') || w.startsWith('tradur') || w.startsWith('translat')) verb = true;
     else if (w.startsWith('traduzion') || w === 'translation' || w === 'translations') noun = true;
-    if (w.startsWith('ingles') || w === 'english' || w.startsWith('italian') || w === 'italiano') lang = true;
+    if (w.startsWith('ingles') || w === 'english' || w.startsWith('italian') || w === 'italiano' || w === 'espanol' || w.startsWith('spanish')) lang = true;   // +ES
   }
   let phrase = false;
   for (const f of FRAMES) {

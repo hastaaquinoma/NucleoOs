@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-// nlfs.js — bilingual (IT/EN) natural-language -> file-operation parser for ANIMA's
+// nlfs.js — trilingual (IT/EN/ES, Ruta A) natural-language -> file-operation parser for ANIMA's
 // workspace agent. Deterministic and HIGH-PRECISION by design: it returns an intent only
 // when the text clearly asks for a file operation; otherwise null, so the query falls
 // through to the ANIMA engine (questions, math, app launches, knowledge). This module is the
@@ -28,7 +28,7 @@ const norm = (s) => String(s || '').toLowerCase().normalize('NFC').replace(/[‘
 
 function quoted(s) { const out = []; let m; Q.lastIndex = 0; while ((m = Q.exec(s))) out.push(m[1] ?? m[2] ?? m[3] ?? m[4]); return out; }
 function stripQuotes(s) { return String(s || '').trim().replace(/^["'«`]+|["'»`]+$/g, '').trim(); }
-const STOP = /^(in|nel|nella|nello|the|a|an|di|del|della|to|su|con|i|le|gli|il|la|un|una)$/i;
+const STOP = /^(in|nel|nella|nello|the|a|an|di|del|della|to|su|con|i|le|gli|il|la|un|una|el|los|las|en)$/i;
 function cleanPath(s) {
   s = String(s || '').trim();
   const qm = /^["'«`]([^"'»`]+)["'»`]/.exec(s);
@@ -42,7 +42,7 @@ function cleanPath(s) {
 function pickPath(s) {
   for (const q of quoted(s)) { const c = stripQuotes(q); if (c && (hasExt(c) || c.includes('/'))) return c; }
   for (const t of s.split(/\s+/)) { const c = t.replace(/[.,;:!?)\]]+$/, ''); if (looksPath(c)) return c; }
-  const m = /\b(?:file|cartella|directory|folder|dir|documento)\s+(?:chiamat[oa]\s+|denominat[oa]\s+|named\s+|called\s+|nominat[oa]\s+)?["'«`]?([\w.\-/]+)/i.exec(s);
+  const m = /\b(?:file|cartella|directory|folder|dir|documento|archivo)\s+(?:chiamat[oa]\s+|denominat[oa]\s+|named\s+|called\s+|nominat[oa]\s+|llamad[oa]\s+)?["'«`]?([\w.\-/]+)/i.exec(s);
   return m && m[1] && !STOP.test(m[1]) ? m[1] : null;
 }
 
@@ -60,25 +60,25 @@ function extractContent(raw) {
 
 // Verb groups (word-boundary alternations).
 const V = {
-  edit:   /\b(sostituisci|sostituire|rimpiazza|replace)\b/i,
-  rename: /\b(rinomina|rinominare|rename)\b/i,
-  move:   /\b(sposta|spostare|muovi|sposto|move|mv)\b/i,
-  append: /\b(aggiungi|aggiungere|accoda|appendi|append)\b/i,
+  edit:   /\b(sostituisci|sostituire|rimpiazza|replace|reemplaza|reemplazar|sustituye|sustituir)\b/i,
+  rename: /\b(rinomina|rinominare|rename|renombra|renombrar)\b/i,
+  move:   /\b(sposta|spostare|muovi|sposto|move|mv|mueve|mover|traslada|trasladar)\b/i,
+  append: /\b(aggiungi|aggiungere|accoda|appendi|append|añade|anade|anexa|anexar|agrega|agregar)\b/i,
   // no "del": it is the Italian "of the" ("il file del progetto", "il contenuto del file X" were deletes)
-  delete: /\b(elimina|eliminare|cancella|cancellare|rimuovi|rimuovere|delete|remove|rm)\b/i,
-  create: /\b(crea|creare|nuov[oa]|scrivi|scrivere|salva|salvare|genera|generare|create|new|write|save|generate|make|touch)\b/i,
-  read:   /\b(leggi|leggere|apri|aprire|mostra|mostrami|visualizza|vedi|stampa|cat|read|open|show|view|display|print|dammi)\b/i,
+  delete: /\b(elimina|eliminare|cancella|cancellare|rimuovi|rimuovere|delete|remove|rm|borra|borrar|suprime|suprimir)\b/i,
+  create: /\b(crea|creare|nuov[oa]|scrivi|scrivere|salva|salvare|genera|generare|create|new|write|save|generate|make|touch|escribe|escribir|guarda|guardar|haz|hacer)\b/i,
+  read:   /\b(leggi|leggere|apri|aprire|mostra|mostrami|visualizza|vedi|stampa|cat|read|open|show|view|display|print|dammi|lee|leer|muestra|muestrame|muéstrame)\b/i,
   // "lista" / "elenco" are nouns far more often ("quanti elementi ci sono nella lista"): verbs only before files/folders
-  list:   /\b(elenca|elencare|ls|dir|ll)\b|\b(?:lista|elenco)\s+(?:(?:i|de[il]|delle|tutti\s+i|tutte\s+le|le)\s+)?(?:file|cartell)/i,
-  tree:   /\b(albero|struttura|tree)\b/i,
-  search: /\b(cerca|cercare|trova|trovare|grep|search|find|locate)\b/i,
+  list:   /\b(elenca|elencare|ls|dir|ll)\b|\b(?:lista|elenco)\s+(?:(?:i|de[il]|delle|tutti\s+i|tutte\s+le|le)\s+)?(?:file|cartell|archiv|carpet)/i,
+  tree:   /\b(albero|struttura|tree|árbol|arbol|estructura)\b/i,
+  search: /\b(cerca|cercare|trova|trovare|grep|search|find|locate|busca|buscar|encuentra|encontrar|localiza|localizar)\b/i,
   mkdir:  /\b(mkdir)\b/i,
-  cd:     /\b(cd|vai|entra|spostati|passa|chdir)\b/i,
+  cd:     /\b(cd|vai|entra|spostati|passa|chdir|ve)\b/i,
   run:    /\b(esegui|eseguire|lancia|lanciare|run|exec|execute|node)\b/i,
 };
 const RUNNABLE = /\.(m?js|cjs)$/i;
 
-const DEST = '(?:in|into|nel|nella|nello|dentro|to|al|allo|alla|su)';
+const DEST = '(?:in|into|nel|nella|nello|dentro|to|al|allo|alla|su|en|a)';
 
 export function parseFileIntent(text) {
   const raw = String(text || '').trim();
@@ -98,7 +98,7 @@ export function parseFileIntent(text) {
   if (V.edit.test(n)) {
     let oldS = null, newS = null, path = null;
     if (qs.length >= 2) { oldS = qs[0]; newS = qs[1]; }
-    else if ((m = /\b(?:sostituisci|sostituire|rimpiazza|replace)\s+([\s\S]+?)\s+(?:con|with)\s+([\s\S]+?)(?:\s+(?:in|nel|nella|nel file|in the file|dentro)\s+(\S+))?\s*$/i.exec(raw))) {
+    else if ((m = /\b(?:sostituisci|sostituire|rimpiazza|replace|reemplaza|reemplazar|sustituye|sustituir)\s+([\s\S]+?)\s+(?:con|with)\s+([\s\S]+?)(?:\s+(?:in|nel|nella|nel file|in the file|dentro|en|en el archivo)\s+(\S+))?\s*$/i.exec(raw))) {
       oldS = m[1].trim(); newS = m[2].trim(); if (m[3]) path = cleanPath(m[3]);
     }
     path = path || pickPath(raw);
@@ -108,24 +108,24 @@ export function parseFileIntent(text) {
 
   // ---- RENAME: rinomina X in Y / rename X to Y (basename change in place) ----
   if (V.rename.test(n)) {
-    const two = twoPaths(raw, qs, /\b(?:rinomina|rinominare|rename)\b/i);
+    const two = twoPaths(raw, qs, /\b(?:rinomina|rinominare|rename|renombra|renombrar)\b/i);
     if (two) return { op: 'move', from: two.a, to: resolveRenameTarget(two.a, two.b), rename: true };
   }
 
   // ---- MOVE: sposta X in Y / move X to Y / mv X Y ----
   if (V.move.test(n)) {
-    const two = twoPaths(raw, qs, /\b(?:sposta|spostare|muovi|move|mv)\b/i);
+    const two = twoPaths(raw, qs, /\b(?:sposta|spostare|muovi|move|mv|mueve|mover|traslada|trasladar)\b/i);
     if (two) return { op: 'move', from: two.a, to: two.b };
   }
 
   // ---- APPEND: aggiungi <content> a <file> / append <content> to <file> ----
   if (V.append.test(n)) {
-    if ((m = /\b(?:aggiungi|aggiungere|accoda|appendi|append)\s+([\s\S]+?)\s+(?:a|al|allo|alla|in|nel|nella|to|into)\s+(\S+)\s*$/i.exec(raw))) {
+    if ((m = /\b(?:aggiungi|aggiungere|accoda|appendi|append|añade|anade|anexa|anexar|agrega|agregar)\s+([\s\S]+?)\s+(?:a|al|allo|alla|in|nel|nella|to|into|en|al archivo)\s+(\S+)\s*$/i.exec(raw))) {
       const path = cleanPath(m[2]);
       if (looksPath(path)) return { op: 'append', path, content: stripQuotes(m[1]), mode: 'literal' };
     }
     // "aggiungi a F: X" / "append to F: X"
-    if ((m = /\b(?:aggiungi|accoda|append)\s+(?:a|al|to|into)\s+(\S+)\s*:?\s*([\s\S]+)$/i.exec(raw))) {
+    if ((m = /\b(?:aggiungi|accoda|append|añade|anade|agrega|agregar)\s+(?:a|al|to|into|en)\s+(\S+)\s*:?\s*([\s\S]+)$/i.exec(raw))) {
       const path = cleanPath(m[1]);
       if (looksPath(path)) return { op: 'append', path, content: stripQuotes(m[2]), mode: 'literal' };
     }
@@ -133,8 +133,8 @@ export function parseFileIntent(text) {
   }
 
   // ---- MKDIR: crea cartella X / nuova cartella X / mkdir X ----
-  if (V.mkdir.test(n) || /\b(?:crea|creare|nuov[oa]|make|create)\s+(?:una?\s+|la\s+|the\s+)?(?:cartella|directory|folder|dir)\b/i.test(n)) {
-    const path = afterNoun(raw, /(?:cartella|directory|folder|dir)/i) || (V.mkdir.test(n) ? afterWord(raw, /mkdir/i) : null) || pickPath(raw);
+  if (V.mkdir.test(n) || /\b(?:crea|creare|nuov[oa]|make|create)\s+(?:una?\s+|la\s+|the\s+)?(?:cartella|directory|folder|dir|carpeta)\b/i.test(n)) {
+    const path = afterNoun(raw, /(?:cartella|directory|folder|dir|carpeta)/i) || (V.mkdir.test(n) ? afterWord(raw, /mkdir/i) : null) || pickPath(raw);
     if (path) return { op: 'mkdir', path };
   }
 
@@ -154,7 +154,7 @@ export function parseFileIntent(text) {
   // "elimina i commenti da app.js" or "delete the TODO comments in app.js" are EDITS of that file (the agent's
   // job), and used to delete it whole.
   if (V.delete.test(n)) {
-    const dm = /^(?:(?:per favore|please)\s+)?(?:elimina|eliminare|cancella|cancellare|rimuovi|rimuovere|delete|remove|rm)\s+(?:-r?f?\s+)?(?:(?:il|lo|la|i|gli|le|the)\s+|l'\s*)?((?:file|cartella|directory|folder|dir)\s+(?:chiamat[oa]\s+|named\s+|called\s+)?)?("[^"]+"|'[^']+'|«[^»]+»|`[^`]+`|\S+)\s*[.!]?\s*(?:(?:per favore|please))?$/i.exec(raw.replace(/[‘’]/g, "'"));
+    const dm = /^(?:(?:per favore|por favor|please)\s+)?(?:elimina|eliminare|cancella|cancellare|rimuovi|rimuovere|delete|remove|rm|borra|borrar|suprime|suprimir)\s+(?:-r?f?\s+)?(?:(?:il|lo|la|i|gli|le|the|el|los|las|un|una)\s+|l'\s*)?((?:file|cartella|directory|folder|dir|archivo|carpeta)\s+(?:chiamat[oa]\s+|named\s+|called\s+|llamad[oa]\s+)?)?("[^"]+"|'[^']+'|«[^»]+»|`[^`]+`|\S+)\s*[.!]?\s*(?:(?:per favore|please))?$/i.exec(raw.replace(/[‘’]/g, "'"));
     if (dm) {
       const path = cleanPath(dm[2]), quotedName = /^["'«`]/.test(dm[2]);
       if (path && !STOP.test(path) && (looksPath(path) || (dm[1] && /^[\w.\-/]+$/.test(path)) || (quotedName && (hasExt(path) || dm[1])))) return { op: 'delete', path };
@@ -176,15 +176,15 @@ export function parseFileIntent(text) {
 
   // ---- SEARCH (grep): cerca/trova X nei file / grep X / find X in <dir> ----
   if (V.search.test(n)) {
-    const fileCtx = /\b(nei file|nei documenti|nel workspace|nel progetto|in the files|in files|in the workspace|in the project|nei sorgenti|nel codice|in the code)\b/i.test(n) || /\bgrep\b/i.test(n);
+    const fileCtx = /\b(nei file|nei documenti|nel workspace|nel progetto|in the files|in files|in the workspace|in the project|nei sorgenti|nel codice|in the code|en los archivos|en el proyecto|en el espacio de trabajo|en el codigo|en el código)\b/i.test(n) || /\bgrep\b/i.test(n);
     // "trova il file NAME" -> glob by name
-    if ((m = /\b(?:trova|cerca|find|locate)\s+(?:il\s+|the\s+)?file\s+["'«`]?([\w.\-]+)/i.exec(raw)) && !STOP.test(m[1]) && !/^(che|that|which|con|with)$/i.test(m[1])) {
+    if ((m = /\b(?:trova|cerca|find|locate|busca|encuentra|localiza)\s+(?:il\s+|the\s+|el\s+)?(?:file|archivo)\s+["'«`]?([\w.\-]+)/i.exec(raw)) && !STOP.test(m[1]) && !/^(che|that|which|con|with|el)$/i.test(m[1])) {
       const name = m[1]; return { op: 'glob', pattern: hasExt(name) ? '**/' + name : '**/*' + name + '*' };
     }
     if (fileCtx) {
       // needle: prefer quoted, else the words between the verb and the file-context phrase
       let needle = qs[0];
-      if (!needle && (m = /\b(?:cerca|cercare|trova|trovare|grep|search|find|locate)\s+([\s\S]+?)\s+(?:nei file|nei documenti|nel workspace|nel progetto|in the files|in files|in the workspace|in the project|nei sorgenti|nel codice|in the code)\b/i.exec(raw))) needle = m[1].trim();
+      if (!needle && (m = /\b(?:cerca|cercare|trova|trovare|grep|search|find|locate|busca|buscar|encuentra|encontrar|localiza|localizar)\s+([\s\S]+?)\s+(?:nei file|nei documenti|nel workspace|nel progetto|in the files|in files|in the workspace|in the project|nei sorgenti|nel codice|in the code|en los archivos|en el proyecto|en el espacio de trabajo|en el codigo|en el código)\b/i.exec(raw))) needle = m[1].trim();
       if (!needle && (m = /\bgrep\s+([\s\S]+)$/i.exec(raw))) needle = m[1].trim();
       let dir = '';
       if ((m = /\b(?:in|nel|nella|dentro)\s+(\S+)\s*$/i.exec(raw)) && looksPath(cleanPath(m[1]))) dir = cleanPath(m[1]);
@@ -194,13 +194,13 @@ export function parseFileIntent(text) {
   }
 
   // ---- TREE: albero / struttura del progetto / tree [dir] ----
-  if (V.tree.test(n) && /\b(progetto|cartella|directory|workspace|file|albero|tree|struttura)\b/i.test(n)) {
+  if (V.tree.test(n) && /\b(progetto|cartella|directory|workspace|file|albero|tree|struttura|proyecto|carpeta|archivo|árbol|arbol|estructura)\b/i.test(n)) {
     return { op: 'tree', path: pickPath(raw) || '.' };
   }
 
   // ---- LIST: elenca/ls/dir / mostra i file [in DIR] / cosa c'è in DIR ----
   if (V.list.test(n) || /\b(?:mostra(?:mi)?|show|list)\s+(?:i\s+|the\s+|tutti\s+i\s+)?files?\b/i.test(n) || /\b(?:cosa\s+c'?è|cosa\s+contiene|what'?s\s+in)/i.test(n)) {
-    let path = afterNoun(raw, /(?:cartella|directory|folder|dir)/i);
+    let path = afterNoun(raw, /(?:cartella|directory|folder|dir|carpeta)/i);
     if (!path) { const aw = afterWord(raw, /(?:ls|dir|ll)/i); if (aw && !STOP.test(aw)) path = aw; }
     if (!path) path = pickPathDir(raw);
     return { op: 'list', path: path || '.' };
@@ -208,14 +208,14 @@ export function parseFileIntent(text) {
 
   // ---- CD: vai in / entra in / cd DIR ----
   if (V.cd.test(n)) {
-    if ((m = /\b(?:cd|vai\s+(?:in|nella?|nello)|entra\s+(?:in|nella?)|spostati\s+(?:in|nella?)|passa\s+a)\s+(\S+)/i.exec(raw))) {
+    if ((m = /\b(?:cd|vai\s+(?:in|nella?|nello)|entra\s+(?:in|nella?|en)|spostati\s+(?:in|nella?)|passa\s+a|ve\s+a)\s+(\S+)/i.exec(raw))) {
       const path = cleanPath(m[1]); if (path) return { op: 'cd', path };
     }
   }
 
   // ---- READ: leggi/apri/mostra/cat <file> (only when the object looks like a file) ----
   if (V.read.test(n)) {
-    const named = afterNoun(raw, /(?:file|documento)/i);   // "apri il file README" allows extensionless
+    const named = afterNoun(raw, /(?:file|documento|archivo)/i);   // "apri il file README" allows extensionless
     const path = pickPath(raw) || named;
     if (path && (looksPath(path) || named)) return { op: 'read', path };
     // "apri X" where X is not a path -> app launch -> ANIMA (return null)
@@ -272,6 +272,6 @@ function afterWord(raw, wordRx) {
 function pickPathDir(raw) {
   const p = pickPath(raw);
   if (p) return p;
-  const m = /\b(?:in|nella?|nello|dentro|di|della|del|in the)\s+["'«`]?([\w.\-/]+)/i.exec(raw);
-  return m && m[1] && !/^(file|files|cartella|directory|folder)$/i.test(m[1]) ? m[1] : null;
+  const m = /\b(?:in|nella?|nello|dentro|di|della|del|in the|en|el|la)\s+["'«`]?([\w.\-/]+)/i.exec(raw);
+  return m && m[1] && !/^(file|files|cartella|directory|folder|archivo|carpeta)$/i.test(m[1]) ? m[1] : null;
 }

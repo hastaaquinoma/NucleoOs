@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 // Enable dynamic frequency scaling (DFS): the CPU runs at full speed under load and
-// drops to a low idle frequency automatically, cutting draw on the 120 mAh cell without
+// drops to a low idle frequency automatically, cutting draw on the small cell without
 // hurting responsiveness. Safe to call once at boot, after Wi-Fi is up. Light sleep is
 // intentionally left off (the device must stay reachable over HTTP).
 void nucleo_power_init(void);

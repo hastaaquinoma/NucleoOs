@@ -99,20 +99,21 @@ def load_corpus(kdir=KDIR, strict=True):
             if action not in ACT:
                 errors.append(f"{where}: bad action '{action}'"); continue
             rep = c.get("reply") or {}
-            rit, ren = (rep.get("it") or "").strip(), (rep.get("en") or "").strip()
-            if not rit and not ren:
-                errors.append(f"{where}: reply needs 'it' and/or 'en'"); continue
+            rit, ren, res = (rep.get("it") or "").strip(), (rep.get("en") or "").strip(), (rep.get("es") or "").strip()
+            if not rit and not ren and not res:
+                errors.append(f"{where}: reply needs 'it' and/or 'en' (or 'es')"); continue
             ask = c.get("ask") or {}
             ait = [s.strip() for s in ask.get("it", []) if s.strip()]
             aen = [s.strip() for s in ask.get("en", []) if s.strip()]
-            if not (ait or aen):
+            aes = [s.strip() for s in ask.get("es", []) if s.strip()]
+            if not (ait or aen or aes):
                 errors.append(f"{where}: 'ask' has no phrasings"); continue
             det = c.get("detail") or {}
-            dit, den = (det.get("it") or "").strip(), (det.get("en") or "").strip()
+            dit, den, des = (det.get("it") or "").strip(), (det.get("en") or "").strip(), (det.get("es") or "").strip()
             cards.append({"id": cid, "category": c.get("category", name[:-6]), "action": action,
-                          "arg": c.get("arg", ""), "reply": {"it": rit or ren, "en": ren or rit},
-                          "detail": {"it": dit, "en": den},
-                          "ask": {"it": ait, "en": aen}, "source": c.get("source", "")})
+                          "arg": c.get("arg", ""), "reply": {"it": rit or ren or res, "en": ren or rit or res, "es": res},
+                          "detail": {"it": dit, "en": den, "es": des},
+                          "ask": {"it": ait, "en": aen, "es": aes}, "source": c.get("source", "")})
             n_file += 1
         counts[name] = n_file
     if errors:
@@ -131,10 +132,12 @@ def index_texts(card):
     e5's out-of-distribution Recall@1 from 32% to 50% — at ~zero device cost (just more vectors
     in the SD-resident clustered index; RAM stays O(centroids)). Launch/system replies are
     templated ("Apro %s", "{value}") so only answer cards contribute reply/detail keys."""
-    out = list(card["ask"]["it"]) + list(card["ask"]["en"])
+    ask = card.get("ask") or {}
+    out = list(ask.get("it", [])) + list(ask.get("en", [])) + list(ask.get("es", []))
     if card.get("action", "answer") == "answer":
-        d = card.get("detail", {"it": "", "en": ""})
-        out += [card["reply"]["it"], card["reply"]["en"], d.get("it", ""), d.get("en", "")]
+        d = card.get("detail", {}) or {}
+        r = card.get("reply", {}) or {}
+        out += [r.get("it", ""), r.get("en", ""), r.get("es", ""), d.get("it", ""), d.get("en", ""), d.get("es", "")]
     seen, res = set(), []
     for t in out:
         if t and t not in seen:
@@ -143,12 +146,18 @@ def index_texts(card):
 
 
 def to_labels(cards):
-    """Flatten cards to the builder's LABEL tuples:
-    (action, arg, reply_it, reply_en, detail_it, detail_en, [index_texts])."""
+    """Flatten cards to the builder's LABEL tuples (Ruta A: 9 fields, ES appended):
+    (action, arg, reply_it, reply_en, detail_it, detail_en, reply_es, detail_es, [index_texts])."""
     out = []
     for c in cards:
-        d = c.get("detail", {"it": "", "en": ""})
-        out.append((c["action"], c["arg"], c["reply"]["it"], c["reply"]["en"], d["it"], d["en"], index_texts(c)))
+        # Raw ANIMA_EXTRA cards bypass load_corpus normalization: mirror missing languages
+        # (es-only staged cards get it/en mirrors = the ES text, same rule as load_corpus).
+        r = c.get("reply") or {}
+        d = c.get("detail") or {}
+        rit = r.get("it") or r.get("en") or r.get("es") or ""
+        ren = r.get("en") or r.get("it") or r.get("es") or ""
+        out.append((c.get("action", "answer"), c.get("arg", ""), rit, ren, d.get("it", ""), d.get("en", ""),
+                    r.get("es", ""), d.get("es", ""), index_texts(c)))
     return out
 
 

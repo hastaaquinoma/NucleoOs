@@ -61,25 +61,67 @@ static esp_err_t sd_xfer(int slot, sdmmc_command_t *cmd)
 // ESP_ERR_INVALID_RESPONSE (0x108), FATFS gets RES_ERROR, the file is poisoned and the upload's piece fails with
 // "write failed". The card itself is fine: the next write a moment later goes through. So the FATFS write is
 // wrapped: on an error, give the card a few ms and write the SAME sectors again (a sector write is idempotent).
-// The other operations stay IDF's own (non-static in diskio_sdmmc.c, not in its header).
-DSTATUS ff_sdmmc_initialize(BYTE pdrv);
-DSTATUS ff_sdmmc_status(BYTE pdrv);
-DRESULT ff_sdmmc_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count);
-DRESULT ff_sdmmc_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count);
-DRESULT ff_sdmmc_ioctl(BYTE pdrv, BYTE cmd, void *buff);
+//
+// The impl below is SELF-CONTAINED (mirrors IDF's own diskio_sdmmc.c operations on our card):
+// up to ESP-IDF 5.4 the ff_sdmmc_* functions were global symbols we could delegate to, but
+// since 5.5 they are static inside diskio_sdmmc.c — delegating is impossible there and on
+// 6.x. sdmmc_read_sectors/write_sectors are the stable public API underneath, so the whole
+// ff_diskio_impl_t is implemented here against s_card (this component owns the only SD volume).
+static DSTATUS sd_disk_init(BYTE pdrv)
+{
+    (void)pdrv;
+    return (s_card && sdmmc_get_status(s_card) == ESP_OK) ? 0 : STA_NOINIT;
+}
+static DSTATUS sd_disk_status(BYTE pdrv)
+{
+    (void)pdrv;
+    return 0;   // IDF default: our mount cfg leaves disk_status_check_enable=false
+}
+static DRESULT sd_disk_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count)
+{
+    (void)pdrv;
+    if (!s_card) return RES_ERROR;
+    esp_err_t err = sdmmc_read_sectors(s_card, buff, sector, count);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "sdmmc_read_blocks failed (0x%x)", err); return RES_ERROR; }
+    return RES_OK;
+}
 static volatile uint32_t s_write_retries, s_write_failures;
 static DRESULT sd_write_retry(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count)
 {
-    DRESULT r = ff_sdmmc_write(pdrv, buff, sector, count);
+    (void)pdrv;
+    if (!s_card) return RES_ERROR;
+    esp_err_t err = sdmmc_write_sectors(s_card, buff, sector, count);
+    DRESULT r = (err == ESP_OK) ? RES_OK : RES_ERROR;
     for (int i = 0; r != RES_OK && i < 4; i++) {
         vTaskDelay(pdMS_TO_TICKS(5 << i));                  // 5, 10, 20, 40 ms: the card finishes what it was busy with
-        if (s_card) for (int w = 0; w < 10 && sdmmc_get_status(s_card) != ESP_OK; w++) vTaskDelay(pdMS_TO_TICKS(5));
+        for (int w = 0; w < 10 && sdmmc_get_status(s_card) != ESP_OK; w++) vTaskDelay(pdMS_TO_TICKS(5));
         s_write_retries++;
-        r = ff_sdmmc_write(pdrv, buff, sector, count);
+        err = sdmmc_write_sectors(s_card, buff, sector, count);
+        r = (err == ESP_OK) ? RES_OK : RES_ERROR;
         if (r == RES_OK) ESP_LOGW(TAG, "SD write of %u sector(s) at %lu went through on retry %d", count, (unsigned long)sector, i + 1);
     }
     if (r != RES_OK) s_write_failures++;
     return r;
+}
+static DRESULT sd_disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
+{
+    (void)pdrv;
+    if (!s_card) return RES_ERROR;
+    switch (cmd) {
+        case CTRL_SYNC:         return RES_OK;
+        case GET_SECTOR_COUNT:  *((DWORD *)buff) = s_card->csd.capacity;    return RES_OK;
+        case GET_SECTOR_SIZE:   *((WORD *)buff)  = s_card->csd.sector_size; return RES_OK;
+        case GET_BLOCK_SIZE:    return RES_ERROR;
+#if defined(FF_USE_TRIM) && FF_USE_TRIM
+        case CTRL_TRIM: {
+            if (sdmmc_can_trim(s_card) != ESP_OK) return RES_PARERR;
+            DWORD start = *((DWORD *)buff), cnt = *((DWORD *)buff + 1) - start + 1;
+            sdmmc_erase_arg_t arg = sdmmc_can_discard(s_card) == ESP_OK ? SDMMC_DISCARD_ARG : SDMMC_ERASE_ARG;
+            return sdmmc_erase_sectors(s_card, start, cnt, arg) == ESP_OK ? RES_OK : RES_ERROR;
+        }
+#endif
+    }
+    return RES_ERROR;
 }
 uint32_t nucleo_storage_write_retries(void)  { return s_write_retries; }
 uint32_t nucleo_storage_write_failures(void) { return s_write_failures; }
@@ -88,8 +130,8 @@ static void install_write_retry(void)
     BYTE pdrv = ff_diskio_get_pdrv_card(s_card);
     if (pdrv == 0xFF) { ESP_LOGW(TAG, "SD write retry: drive not found, IDF writes stay as they are"); return; }
     static const ff_diskio_impl_t impl = {
-        .init = ff_sdmmc_initialize, .status = ff_sdmmc_status, .read = ff_sdmmc_read,
-        .write = sd_write_retry, .ioctl = ff_sdmmc_ioctl,
+        .init = sd_disk_init, .status = sd_disk_status, .read = sd_disk_read,
+        .write = sd_write_retry, .ioctl = sd_disk_ioctl,
     };
     ff_diskio_register(pdrv, &impl);   // right after the mount, before any other task can reach this volume
 }

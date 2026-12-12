@@ -1,9 +1,11 @@
 // Torch app: turn the Cardputer into a flashlight, a night-vision light and an emergency beacon.
 //
-// The only human-visible light source on the device is the LCD itself, so "max light" means:
-// fill the whole panel with the light colour (every subpixel of it fully on) AND drive the backlight.
-// The standard Cardputer has no RGB/status LED; its only other emitter is the IR transmitter, which
-// is invisible and useless for lighting, so there is nothing else to switch on.
+// The human-visible light sources are the LCD and the Stamp module's WS2812 RGB LED (GPIO21,
+// nucleo_led). "Max light" means: fill the whole panel with the light colour (every subpixel of
+// it fully on), drive the backlight, AND mirror the colour on the LED. On the ADV/StampS3A the
+// LED shares the backlight power rail (GPIO38), so it is lit exactly while the panel is — the
+// blink/SOS phases toggle both together (backlight()). The IR transmitter is invisible and
+// useless for lighting.
 //
 //   Colour   White (max light) · Red (astronomy / night walking: red keeps the eye dark-adapted, so
 //            keep it DIM) · Orange (hazard amber, a breakdown at the roadside).
@@ -33,6 +35,7 @@
 #include "nucleo_i18n.h"        // TR5: every string follows the system language
 #include "app_large.h"          // two screens: the panel IS the light, the Cardputer the companion
 #include "nucleo_touch.h"
+#include "nucleo_led.h"         // WS2812 LED (GPIO21) mirrors the torch colour/phase
 
 // Light colours: genuine content (the light itself), named per the UI-kit rule.
 static const unsigned short L_WHITE  = 0xFFFF;
@@ -43,6 +46,8 @@ static const unsigned short L_INK    = 0x0000;   // text ON the light (toast, li
 enum { COL_WHITE, COL_RED, COL_ORANGE, COL_N };
 enum { PAT_SOLID, PAT_BLINK, PAT_SOS, PAT_N };
 static const unsigned short COLS[COL_N] = { L_WHITE, L_RED, L_ORANGE };
+// The same colours as 8-bit RGB for the WS2812 LED (orange = amber 255,128,0).
+static const unsigned char COL_RGB[COL_N][3] = { {255,255,255}, {255,0,0}, {255,128,0} };
 static const int HZ10[] = { 5, 10, 15, 20, 30 };          // blink rates in tenths of Hz (<= 3 Hz, see top)
 #define HZ_N ((int)(sizeof HZ10 / sizeof HZ10[0]))
 
@@ -91,7 +96,18 @@ static void tab(void);       // defined below (TAB cycles the pattern)
 static bool back(int key);   // defined below (LEFT = previous colour)
 static bool touch(int key, char ch);   // defined below (a tap on the panel)
 
-static void backlight(bool on) { nucleo_ui_set_brightness(on ? (unsigned char)(s_level * 255 / 100) : 0); }
+// Panel backlight + LED together: every phase edge (solid/blink/SOS) drives both, so the LED
+// blinks in lockstep with the panel (and on the ADV it is powered by the same rail anyway).
+static void backlight(bool on)
+{
+    nucleo_ui_set_brightness(on ? (unsigned char)(s_level * 255 / 100) : 0);
+    if (on) {
+        const unsigned char *c = COL_RGB[s_col];
+        nucleo_led_rgb((uint8_t)(c[0] * s_level / 100), (uint8_t)(c[1] * s_level / 100), (uint8_t)(c[2] * s_level / 100));
+    } else {
+        nucleo_led_off();
+    }
+}
 
 static void restart_pattern(void)
 {
@@ -110,6 +126,7 @@ static void apply_state(void)
     } else {
         nucleo_app_set_brightness(s_prev_bright);
         nucleo_app_set_hint_colors(INK, MUTED);
+        nucleo_led_off();
     }
 }
 
@@ -340,7 +357,7 @@ static bool touch(int key, char ch)
     return true;
 }
 
-static void on_exit(void) { nucleo_app_set_brightness(s_prev_bright); }
+static void on_exit(void) { nucleo_app_set_brightness(s_prev_bright); nucleo_led_off(); }
 
 extern "C" void nucleo_register_torch(void)
 {

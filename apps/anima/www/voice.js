@@ -32,6 +32,7 @@ const WORKLET   = './vosk/recognizer-processor.js';
 const MODELS    = {
   it: { local: './vosk/models/vosk-model-small-it-0.4.tar.gz',    cdn: 'https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-it-0.4.tar.gz' },
   en: { local: './vosk/models/vosk-model-small-en-us-0.15.tar.gz', cdn: 'https://ccoreilly.github.io/vosk-browser/models/vosk-model-small-en-us-0.15.tar.gz' },
+  es: { local: './vosk/models/vosk-model-small-es-0.42.tar.gz',    cdn: 'https://huggingface.co/Andesprit/vosk-small/resolve/main/vosk-model-small-es-0.42.tar.gz' },   // Ruta A: Alpha Cephei small-es (Apache-2.0), HF mirror w/ published SHA-256
 };
 // BCP-47 for the Web Speech recognizer, one row per OS language. Web Speech understands all five —
 // so for the languages Vosk has no model for, it is not a "fallback", it is the CORRECT engine.

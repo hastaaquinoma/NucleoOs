@@ -69,7 +69,8 @@ function readIndex(p) {
   // AKB3 header: [4 magic 'AKB3'][u32 D][u32 K][u32 N]; optional AKB4 trailer at EOF-16:
   // ['ASIG'][u32 sig_off][u32 sig_bits=D][u32 version]
   const fd = readFileSync(p);
-  if (fd.subarray(0, 4).toString('latin1') !== 'AKB3') throw new Error(`bad index magic in ${p}`);
+  const _mg = fd.subarray(0, 4).toString('latin1');
+  if (_mg !== 'AKB3' && _mg !== 'AKB6') throw new Error(`bad index magic in ${p}`);   // AKB6 = trilingual records (Ruta A)
   const D = fd.readUInt32LE(4), K = fd.readUInt32LE(8), N = fd.readUInt32LE(12);
   let asig = null;
   if (fd.length >= 16 && fd.subarray(fd.length - 16, fd.length - 12).toString('latin1') === 'ASIG') {

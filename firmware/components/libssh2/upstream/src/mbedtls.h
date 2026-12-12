@@ -59,17 +59,17 @@
 #include <mbedtls/version.h>
 #include <mbedtls/platform.h>
 #include <mbedtls/md.h>
-#include <mbedtls/rsa.h>
-#include <mbedtls/bignum.h>
-#include <mbedtls/cipher.h>
+#include <mbedtls/private/rsa.h>
+#include <mbedtls/private/bignum.h>
+#include <mbedtls/private/cipher.h>
 #ifdef MBEDTLS_ECDH_C
-# include <mbedtls/ecdh.h>
+# include <mbedtls/private/ecp.h>  /* IDF 6.x: ecdh.h gone (TF-PSA-Crypto); ECDH done via ecp_mul in mbedtls.c */
 #endif
 #ifdef MBEDTLS_ECDSA_C
-# include <mbedtls/ecdsa.h>
+# include <mbedtls/private/ecdsa.h>
 #endif
-#include <mbedtls/entropy.h>
-#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/private/entropy.h>
+#include <mbedtls/private/ctr_drbg.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/error.h>
 
@@ -98,7 +98,7 @@
 # define LIBSSH2_RC4            0
 #endif
 #define LIBSSH2_CAST            0
-#define LIBSSH2_3DES            1
+#define LIBSSH2_3DES            0   /* IDF 6.x/TF-PSA-Crypto removed DES entirely; no 3DES cipher available */
 
 #define LIBSSH2_RSA             1
 #define LIBSSH2_RSA_SHA1        1
@@ -383,7 +383,9 @@ typedef enum {
 #ifdef MBEDTLS_CIPHER_ARC4_128
 #define _libssh2_cipher_arcfour   MBEDTLS_CIPHER_ARC4_128
 #endif
+#ifdef MBEDTLS_CIPHER_DES_EDE3_CBC
 #define _libssh2_cipher_3des      MBEDTLS_CIPHER_DES_EDE3_CBC
+#endif
 #define _libssh2_cipher_chacha20  MBEDTLS_CIPHER_CHACHA20_POLY1305
 
 

@@ -67,6 +67,7 @@ static char t_lang(const char *w)
 {
     if (t_starts(w, "ingles") || t_eq(w, "english")) return 'e';
     if (t_starts(w, "italian") || t_eq(w, "italiano")) return 'i';
+    if (t_eq(w, "espanol") || t_starts(w, "spanish")) return 's';   // Ruta A: detection only (no ES dictionary yet; translate() falls back as before)
     return 0;
 }
 // Function words trimmed from the BORDERS of the target span (never from the middle, so "come stai"
@@ -152,8 +153,9 @@ static const char *const T_FR_hdis[] = { "how", "do", "i", "say", NULL };
 static const char *const T_FR_hts[]  = { "how", "to", "say", NULL };
 static const char *const T_FR_hdyw[] = { "how", "do", "you", "spell", NULL };
 static const char *const T_FR_hdywr[]= { "how", "do", "you", "write", NULL };
+static const char *const T_FR_esd[]  = { "como", "se", "dice", NULL };   // ES (Ruta A; mirror of local-llm.js)
 static const char *const *const T_FRAMES[] = { T_FR_csd, T_FR_csdn, T_FR_css, T_FR_cssn,
-                                               T_FR_hdys, T_FR_hdis, T_FR_hts, T_FR_hdyw, T_FR_hdywr, NULL };
+                                               T_FR_hdys, T_FR_hdis, T_FR_hts, T_FR_hdyw, T_FR_hdywr, T_FR_esd, NULL };
 
 // Mark each present frame's tokens in `excl` (when non-NULL) and return whether any frame matched.
 static bool t_mark_frames(char tok[T_MAX_TOKENS][T_TOK_LEN], int ntok, bool *excl)

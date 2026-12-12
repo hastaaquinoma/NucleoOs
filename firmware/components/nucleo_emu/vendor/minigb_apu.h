@@ -34,8 +34,10 @@ typedef int32_t audio_sample_t;
 #define SCREEN_REFRESH_CYCLES	70224.0
 #define VERTICAL_SYNC		(DMG_CLOCK_FREQ/SCREEN_REFRESH_CYCLES)
 
-/* Number of audio samples in each channel. */
-#define AUDIO_SAMPLES		((unsigned)(AUDIO_SAMPLE_RATE / VERTICAL_SYNC))
+/* Number of audio samples in each channel. Integer-only form of
+ * (unsigned)(AUDIO_SAMPLE_RATE / VERTICAL_SYNC): a float cast is not an integer
+ * constant expression, so the array sized by it became a VLA (error on IDF 6.x). */
+#define AUDIO_SAMPLES		((unsigned)((AUDIO_SAMPLE_RATE) * 70224u / 4194304u))
 /* Number of audio channels. The audio output is in interleaved stereo format.*/
 #define AUDIO_CHANNELS		2
 /* Number of audio samples output in each audio_callback call. */

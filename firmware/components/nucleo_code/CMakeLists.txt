@@ -5,7 +5,7 @@ idf_component_register(
     SRCS "code_rt.c" "code_gfx.c" "code_agent.c" "code_mquickjs.c" "code_dtoa.c" "code_libm.c" "code_cutils.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "gen" "vendor/mquickjs" "../nucleo_anima"
-    PRIV_REQUIRES json
+    PRIV_REQUIRES cjson
 )
 # MicroQuickJS is written to its own warning budget; keep ours strict and the vendored code close to upstream.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-unused-function -Wno-unused-variable -Wno-sign-compare

@@ -62,6 +62,30 @@ IT_LETT = {"a":"a","b":"bi","c":"ci","d":"di","e":"e","f":"effe","g":"gi","h":"a
 EN_LETT = {"a":"ay","b":"bee","c":"see","d":"dee","e":"ee","f":"ef","g":"gee","h":"aitch","i":"eye",
            "j":"jay","k":"kay","l":"el","m":"em","n":"en","o":"oh","p":"pee","q":"cue","r":"ar",
            "s":"ess","t":"tee","u":"you","v":"vee","w":"double u","x":"ex","y":"why","z":"zee"}
+# ---- SPANISH (Ruta A; cardinal words mirror nucleo_tts_plan.c emit_int_es) ------------------
+ES_U29 = ["cero","uno","dos","tres","cuatro","cinco","seis","siete","ocho","nueve","diez",
+          "once","doce","trece","catorce","quince","dieciséis","diecisiete","dieciocho","diecinueve",
+          "veinte","veintiuno","veintidós","veintitrés","veinticuatro","veinticinco","veintiséis",
+          "veintisiete","veintiocho","veintinueve"]
+ES_TENS = ["","","","treinta","cuarenta","cincuenta","sesenta","setenta","ochenta","noventa"]
+ES_HUND = ["","ciento","doscientos","trescientos","cuatrocientos","quinientos","seiscientos",
+           "setecientos","ochocientos","novecientos"]
+ES_LETT = {"a":"a","b":"be","c":"ce","d":"de","e":"e","f":"efe","g":"ge","h":"hache","i":"i",
+           "j":"jota","k":"ka","l":"ele","m":"eme","n":"ene","o":"o","p":"pe","q":"cu","r":"erre",
+           "s":"ese","t":"te","u":"u","v":"uve","w":"doble uve","x":"equis","y":"y griega","z":"zeta"}
+
+def cardinal_es(n):
+    if n < 30: return ES_U29[n]
+    if n < 100:
+        t, u = n // 10, n % 10
+        return ES_TENS[t] + (" y " + ES_U29[u] if u else "")
+    if n < 1000:
+        h, r = n // 100, n % 100
+        base = "cien" if (h == 1 and r == 0) else ES_HUND[h]
+        return base + (" " + cardinal_es(r) if r else "")
+    th, r = n // 1000, n % 1000
+    base = "mil" if th == 1 else cardinal_es(th) + " mil"
+    return base + (" " + cardinal_es(r) if r else "")
 
 # ---- mandatory pack per language --------------------------------------------------------
 def mandatory(lang):
@@ -72,6 +96,12 @@ def mandatory(lang):
         m["point"]="point"; m["minus"]="minus"
         for c, name in EN_LETT.items(): m["lett_%s" % c] = name   # acronym spelling
         m["read_it"] = "I can't say this out loud, please read it on the screen."
+    elif lang == "es":   # Ruta A: Spanish mandatory pack (planner emit_int_es speaks these slugs)
+        for n in range(100): m["n%d" % n] = cardinal_es(n)
+        for w in ES_U29 + ES_TENS[3:] + ES_HUND[1:] + ["cien", "mil", "y", "coma", "menos"]:
+            m[w] = w
+        for c, name in ES_LETT.items(): m["lett_%s" % c] = name
+        m["read_it"] = "No puedo decir esto en voz alta, léelo en la pantalla."
     else:
         for n in range(100): m["n%d" % n] = cardinal_it(n)
         for h in range(1,10): m[IT_HUND[h]] = IT_HUND[h]
@@ -120,11 +150,11 @@ def read_lines(path, col0_only):
 def synth_lang(engine, espeak_bin, model, lang, text, raw):
     """Synthesize `text` for `lang` with the chosen engine -> raw WAV `raw`."""
     if engine == "espeak":
-        p = subprocess.run([espeak_bin,"-v","en" if lang=="en" else "it","-w",raw,text], capture_output=True)
+        p = subprocess.run([espeak_bin,"-v",{"en":"en","es":"es"}.get(lang, "it"),"-w",raw,text], capture_output=True)
     elif engine == "pico":
-        p = subprocess.run(["pico2wave","-l","en-US" if lang=="en" else "it-IT","-w",raw,text], capture_output=True)
+        p = subprocess.run(["pico2wave","-l",{"en":"en-US","es":"es-ES"}.get(lang,"it-IT"),"-w",raw,text], capture_output=True)
     elif engine == "piper":
-        if not model: sys.exit("piper: serve --model (o --model-it/--model-en) per la lingua %s" % lang)
+        if not model: sys.exit("piper: serve --model (o --model-it/--model-en/--model-es) per la lingua %s" % lang)
         p = subprocess.run(["piper","--model",model,"--output_file",raw],
                            input=text.encode("utf-8"), capture_output=True)
     else:
@@ -155,7 +185,7 @@ def main():
     ap.add_argument("--langs", default="it", help="lingue separate da virgola: it,en")
     ap.add_argument("--engine", choices=["piper","espeak","pico"], default="espeak")
     ap.add_argument("--model", help="modello .onnx (piper). Per piper bilingue usa --model-it/--model-en")
-    ap.add_argument("--model-it"); ap.add_argument("--model-en")
+    ap.add_argument("--model-it"); ap.add_argument("--model-en"); ap.add_argument("--model-es")
     ap.add_argument("--dict-dir", default=os.path.join(os.path.dirname(__file__),
                     "..", "..", "deploy", "sd", "data", "anima"))
     ap.add_argument("--no-dict", action="store_true", help="salta il dizionario (solo pacchetto+lexicon)")
@@ -172,15 +202,15 @@ def main():
     if args.engine == "espeak" and not (shutil.which(espeak_bin) or os.path.exists(espeak_bin)):
         sys.exit("espeak-ng non trovato. Installa (winget install eSpeak-NG.eSpeak-NG) o passa --espeak-bin <path>.")
     here = os.path.dirname(__file__)
-    dict_for = {"it": "dict-it-en.tsv", "en": "dict-en-it.tsv"}
-    model_for = {"it": args.model_it or args.model, "en": args.model_en or args.model}
+    dict_for = {"it": "dict-it-en.tsv", "en": "dict-en-it.tsv"}   # es: no dict pair yet (Ruta A dictionary is a factory step)
+    model_for = {"it": args.model_it or args.model, "en": args.model_en or args.model, "es": args.model_es or args.model}
 
     for lang in [x.strip() for x in args.langs.split(",") if x.strip()]:
         out = os.path.abspath(os.path.join(args.out, lang))
         os.makedirs(out, exist_ok=True)
         entries = mandatory(lang)
         entries.update(read_lines(os.path.join(here, "lexicon.%s.txt" % lang), col0_only=False))
-        if not args.no_dict:
+        if not args.no_dict and dict_for.get(lang):
             d = read_lines(os.path.join(args.dict_dir, dict_for[lang]), col0_only=True)
             if args.limit: d = dict(list(d.items())[:args.limit])
             for k, v in d.items(): entries.setdefault(k, v)
@@ -191,7 +221,7 @@ def main():
             for slug, text in sorted(entries.items()):
                 dst = os.path.join(out, slug + ".wav")
                 if args.skip_existing and os.path.exists(dst) and os.path.getsize(dst) > 44: skip += 1; continue
-                synth_lang(args.engine, espeak_bin, model_for[lang], lang, text, raw)
+                synth_lang(args.engine, espeak_bin, model_for.get(lang), lang, text, raw)
                 normalize(raw, dst, args.fast)
                 done += 1
                 if done % 200 == 0: print("  [%s] %d generate (%d saltate) / %d ..." % (lang, done, skip, len(entries)), flush=True)

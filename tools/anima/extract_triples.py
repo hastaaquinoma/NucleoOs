@@ -69,19 +69,22 @@ def slug(s):
 def load_world():
     w = json.load(open(WORLD, encoding="utf-8"))
     country = {}   # country_it -> (country_en, continent_it, continent_en, capital_it, capital_en)
+    country_es = {}   # Ruta A: country_it -> (name_es, continent_es, capital_es), only where ES fields exist
     demonym = {}   # demonym_en -> country_it
     for it, r in w.items():
         country[it] = (r["name_en"], r["continent_it"], r["continent_en"], r.get("capital_it", ""), r.get("capital_en", ""))
+        if r.get("name_es"):   # ES fields are added by build_refdata.mjs (Groq EXTEND / manual); absent today -> no ES geo rows
+            country_es[it] = (r["name_es"], r.get("continent_es", ""), r.get("capital_es", ""))
         for d in (r.get("demonym_en", ""),):
             if d:
                 demonym.setdefault(d, it)
                 demonym.setdefault(d[:1].upper() + d[1:], it)
     demonym.update(DEMONYM_ALIAS)
-    return country, demonym
+    return country, demonym, country_es
 
 
 def load_taxonomy():
-    t = json.load(open(TAX, encoding="utf-8"))
+    t = json.load(open(TAX, encoding="utf-8"))   # occupations carry forms_it/forms_en (+forms_es, Ruta A)
     # form (lowercase surface word/phrase) -> bucket object, per language. Longer forms first so a
     # multi-word phrase ("primo ministro") is preferred over a contained single word.
     occ_it, occ_en = {}, {}
@@ -129,14 +132,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args()
-    COUNTRY, DEMONYM = load_world()
+    COUNTRY, DEMONYM, COUNTRY_ES = load_world()
     TAXO, OCC_IT, OCC_EN = load_taxonomy()
     GEN = TAXO["gender"]   # {"M": {"it":"uomo","en":"man"}, "F": {...}}
 
-    rows = {"it": [], "en": []}            # mind.*.jsonl  (relational chains -> device KGE)
-    seen = {"it": set(), "en": set()}
-    frows = {"it": [], "en": []}           # facets.*.jsonl (categorical -> inverted index + type-gate)
-    fseen = {"it": set(), "en": set()}
+    rows = {"it": [], "en": [], "es": []}            # mind.*.jsonl  (relational chains -> device KGE)
+    seen = {"it": set(), "en": set(), "es": set()}
+    frows = {"it": [], "en": [], "es": []}           # facets.*.jsonl (categorical -> inverted index + type-gate)
+    fseen = {"it": set(), "en": set(), "es": set()}
 
     def add(lang, subject, rel, value, label):
         ks = (slug(subject), rel, slug(value))
@@ -152,14 +155,19 @@ def main():
         fseen[lang].add(ks)
         frows[lang].append({"subject": ks[0], "rel": rel, "value": value, "label": label})
 
-    def add_person_facets(pslug, label, occ_it, occ_en, gender):
+    def add_person_facets(pslug, label, occ_it, occ_en, gender, occ_es=None):
         addf("it", pslug, "isa", "persona", label); addf("en", pslug, "isa", "person", label)
+        addf("es", pslug, "isa", "persona", label)   # Ruta A: ES isa-person from day one (value == IT word)
         if occ_it and occ_en:
             addf("it", pslug, "occupation", occ_it, label)
             addf("en", pslug, "occupation", occ_en, label)
+        if occ_es:   # taxonomy forms_es bucket label, when the ES taxonomy lands
+            addf("es", pslug, "occupation", occ_es, label)
         if gender in GEN:
             addf("it", pslug, "gender", GEN[gender]["it"], label)
             addf("en", pslug, "gender", GEN[gender]["en"], label)
+            if GEN[gender].get("es"):   # taxonomy gender.es, when present
+                addf("es", pslug, "gender", GEN[gender]["es"], label)
 
     # ---- GEO: capital (city->country) + located_in (city->country, country->continent) ----
     for country_it, (country_en, cont_it, cont_en, cap_it, cap_en) in COUNTRY.items():
@@ -171,6 +179,16 @@ def main():
         add("en", country_en, "located_in", cont_en, country_en)
         addf("it", country_it, "isa", "luogo", country_it); addf("en", country_en, "isa", "place", country_en)
         addf("it", cont_it, "isa", "luogo", cont_it); addf("en", cont_en, "isa", "place", cont_en)
+        if country_it in COUNTRY_ES:   # Ruta A geo ES rows (only where world.json carries ES fields)
+            name_es, cont_es, cap_es = COUNTRY_ES[country_it]
+            if cap_es:
+                add("es", cap_es, "capital", name_es, cap_es);  add("es", cap_es, "located_in", name_es, cap_es)
+                addf("es", cap_es, "isa", "lugar", cap_es)
+            if cont_es:
+                add("es", name_es, "located_in", cont_es, name_es)
+            addf("es", name_es, "isa", "lugar", name_es)
+            if cont_es:
+                addf("es", cont_es, "isa", "lugar", cont_es)
 
     # ---- canonical seed people ----
     for pslug, label, byr_it, byr_en, country_it in SEED_PEOPLE:
@@ -197,19 +215,22 @@ def main():
         bm = BIRTH.search(it_t) or BIRTH.search(en_t)
         if bm:
             yr = bm.group(1) or bm.group(2)
-            add("it", pslug, "born", yr, label); add("en", pslug, "born", yr, label); n_born += 1
+            add("it", pslug, "born", yr, label); add("en", pslug, "born", yr, label); add("es", pslug, "born", yr, label); n_born += 1
         dym = DIED.search(it_t) or DIED.search(en_t)   # closed life-span only -> death year
         if dym:
-            add("it", pslug, "died", dym.group(1), label); add("en", pslug, "died", dym.group(1), label); n_died += 1
+            add("it", pslug, "died", dym.group(1), label); add("en", pslug, "died", dym.group(1), label); add("es", pslug, "died", dym.group(1), label); n_died += 1
         dm = DEM_BORN.search(en_t) or DEM_TWO.search(en_t) or DEM_ONE.search(en_t)
         country_it = DEMONYM.get(dm.group(1)) if dm else None
         if country_it and country_it in COUNTRY:
             add("it", pslug, "country", country_it, label)
             add("en", pslug, "country", COUNTRY[country_it][0], label); n_ctry += 1
+            if country_it in COUNTRY_ES:   # ES country row only with ES geo data
+                add("es", pslug, "country", COUNTRY_ES[country_it][0], label)
         # ---- CATEGORICAL FACETS (separate store): occupation bucket + gender + isa person ----
         occ = find_occ(it_t, OCC_IT) or find_occ(en_t, OCC_EN)   # one bucket -> bilingual by construction
         gender = find_gender(it_t, en_t)
-        add_person_facets(pslug, label, occ["it"] if occ else None, occ["en"] if occ else None, gender)
+        add_person_facets(pslug, label, occ["it"] if occ else None, occ["en"] if occ else None, gender,
+                          occ_es=(occ.get("es") if occ else None))   # Ruta A: bucket ES label
         if occ:
             n_occ += 1
         if gender in GEN:
@@ -260,11 +281,15 @@ def main():
             errors.append(f"spot-check: ({subj}, {rel}) = {got!r}, expected {want!r}")
 
     from collections import Counter
-    for lang in ("it", "en"):
+    for lang in ("it", "en", "es"):
+        if lang == "es" and not rows[lang]:
+            continue
         byrel = Counter(t["rel"] for t in rows[lang])
         print(f"[triples] mind.{lang}.jsonl: {len(rows[lang])}  " +
               "  ".join(f"{r}={byrel[r]}" for r in ("capital", "located_in", "born", "died", "country")))
-    for lang in ("it", "en"):
+    for lang in ("it", "en", "es"):
+        if lang == "es" and not frows[lang]:
+            continue
         byrel = Counter(t["rel"] for t in frows[lang])
         print(f"[facets]  facets.{lang}.jsonl: {len(frows[lang])}  " +
               "  ".join(f"{r}={byrel[r]}" for r in ("isa", "occupation", "gender")))
@@ -280,7 +305,9 @@ def main():
     if not args.apply:
         print("\n[dry-run] nothing written. Re-run with --apply.")
         return
-    for lang in ("it", "en"):
+    for lang in ("it", "en", "es"):
+        if lang == "es" and not rows[lang] and not frows[lang]:
+            continue   # Ruta A: never write empty ES stores (the device would HASH-abstain anyway)
         mind_body = "\n".join(json.dumps(t, ensure_ascii=False) for t in rows[lang]) + "\n"
         fac_body = "\n".join(json.dumps(t, ensure_ascii=False) for t in frows[lang]) + "\n"
         for d in FIXTURES:

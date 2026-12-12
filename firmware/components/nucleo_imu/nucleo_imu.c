@@ -1,4 +1,6 @@
-// BMI270 6-axis IMU on the Cardputer ADV — tilt controller (accelerometer only; gyro/temp off).
+// BMI270 6-axis IMU on the Cardputer ADV — tilt controller (accelerometer) plus gyro + die
+// temperature (nucleo_imu_gyro / nucleo_imu_temp, both throttled-cached); gyro/temp were
+// originally off to save power, now enabled so the full sensor is exposed.
 // Pure ESP-IDF i2c_master, same arrangement as the ES8311 codec: attaches to the keyboard-owned
 // system I2C bus and is a hard no-op on the original Cardputer.
 //
@@ -13,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_rom_sys.h"      // esp_rom_delay_us
+#include "esp_timer.h"        // esp_timer_get_time (gyro/temp refresh throttle)
 #include "esp_log.h"
 #include <math.h>
 #include <stdio.h>
@@ -48,9 +51,13 @@ static const char *TAG = "imu";
 // --- BMI270 registers ---
 #define R_CHIP_ID    0x00      // expect 0x24
 #define R_ACC_DATA   0x0C      // ACC_X_LSB .. ACC_Z_MSB (6 bytes, little-endian int16)
+#define R_GYR_DATA   0x12      // GYR_X_LSB .. GYR_Z_MSB (6 bytes, little-endian int16)
+#define R_TEMP_DATA  0x22      // die temperature, int16: degC = 23 + raw/512
 #define R_INT_STATUS 0x21      // low nibble (message) == 0x01 means config init OK
 #define R_ACC_CONF   0x40
 #define R_ACC_RANGE  0x41
+#define R_GYR_CONF   0x42
+#define R_GYR_RANGE  0x43      // 0x02 = +/-500 dps (65.536 LSB per deg/s)
 #define R_INIT_CTRL  0x59
 #define R_INIT_ADDR0 0x5B
 #define R_INIT_ADDR1 0x5C
@@ -71,6 +78,14 @@ static nk_step_state   s_step;              // pedometer step counter (fed from 
 static float s_lvx, s_lvy, s_lvz;           // dedicated precise gravity filter for the bubble level
 static bool  s_lv_seeded;
 static char  s_diag[160];                   // last init I2C scan / probe / config result (on-device "no sensor" screen)
+// Gyro/temp cache: the getters refresh the bus at most every 250 ms and serve the cached
+// values between refreshes, so a frequent poller (/api/status) cannot flood the shared bus.
+static float s_gyr[3];                      // deg/s, chip axes (X/Y/Z raw)
+static int64_t s_gyr_us;                    // last gyro bus read (0 = never)
+static float s_temp_c;                      // die temperature, degC
+static int64_t s_temp_us;                   // last temp bus read (0 = never)
+#define GYR_SENS_DPS 65.536f                // LSB per deg/s at +/-500 dps (R_GYR_RANGE=0x02)
+#define GT_REFRESH_US 250000
 
 static esp_err_t reg_r(uint8_t r, uint8_t *buf, size_t n) { return i2c_master_transmit_receive(s_dev, &r, 1, buf, n, 60); }
 
@@ -213,13 +228,15 @@ bool nucleo_imu_init(void *i2c_bus)
     ESP_LOGW(TAG, "IMU diag: %s", s_diag);   // mirror the on-screen marker into /api/logs (WiFi debug)
     if (!cfg_ok) return false;   // upload_config recorded the precise step (cfgADDR/cfgWR/cfgST) in s_diag
 
-    reg_w(R_PWR_CTRL, 0x04);                 // accelerometer ON (gyro/temp off — tilt only)
+    reg_w(R_PWR_CTRL, 0x06);                 // accelerometer + gyroscope ON (full 6-axis; temp reads always available)
     reg_w(R_ACC_CONF, 0xA8);                 // 100 Hz, normal BWP, performance filter
     reg_w(R_ACC_RANGE, 0x00);                // +/-2g -> best tilt resolution
+    reg_w(R_GYR_CONF, 0xA8);                 // 100 Hz, normal BWP, performance filter (gyro)
+    reg_w(R_GYR_RANGE, 0x02);                // +/-500 dps
     reg_w(R_PWR_CONF, 0x02);                 // keep advanced power save OFF (continuous data)
     vTaskDelay(pdMS_TO_TICKS(10));
     s_up = true;
-    ESP_LOGI(TAG, "BMI270 ready @0x%02X (tilt controller)", found_addr);
+    ESP_LOGI(TAG, "BMI270 ready @0x%02X (accel + gyro + temp)", found_addr);
     return true;
 #endif
 }
@@ -342,4 +359,40 @@ bool nucleo_imu_level(float *lx, float *ly, float *deg)
     }
     if (!s_lv_seeded) return false;
     return nk_level_sensor(s_lvx, s_lvy, s_lvz, lx, ly, deg) != 0;
+}
+
+bool nucleo_imu_gyro(float *x, float *y, float *z)
+{
+    if (x) *x = 0;
+    if (y) *y = 0;
+    if (z) *z = 0;
+    if (!s_up) return false;
+    int64_t now = esp_timer_get_time();
+    if (!s_gyr_us || now - s_gyr_us >= GT_REFRESH_US) {
+        uint8_t b[6];
+        if (reg_r(R_GYR_DATA, b, 6) != ESP_OK) return s_gyr_us != 0;   // serve stale cache if any
+        for (int i = 0; i < 3; i++)
+            s_gyr[i] = (float)(int16_t)(b[2 * i] | (b[2 * i + 1] << 8)) / GYR_SENS_DPS;
+        s_gyr_us = now;
+    }
+    if (x) *x = s_gyr[0];
+    if (y) *y = s_gyr[1];
+    if (z) *z = s_gyr[2];
+    return true;
+}
+
+bool nucleo_imu_temp(float *celsius)
+{
+    if (celsius) *celsius = 0;
+    if (!s_up) return false;
+    int64_t now = esp_timer_get_time();
+    if (!s_temp_us || now - s_temp_us >= GT_REFRESH_US) {
+        uint8_t b[2];
+        if (reg_r(R_TEMP_DATA, b, 2) != ESP_OK) return s_temp_us != 0;  // serve stale cache if any
+        int16_t raw = (int16_t)(b[0] | (b[1] << 8));
+        s_temp_c = 23.0f + (float)raw / 512.0f;
+        s_temp_us = now;
+    }
+    if (celsius) *celsius = s_temp_c;
+    return true;
 }

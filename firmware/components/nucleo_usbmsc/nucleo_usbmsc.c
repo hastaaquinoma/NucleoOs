@@ -9,7 +9,7 @@
 #include "freertos/task.h"
 #include "sdmmc_cmd.h"
 #include "tinyusb.h"
-#include "tusb_msc_storage.h"
+#include "tinyusb_msc.h"   // esp_tinyusb 3.x: tusb_msc_storage.h is gone, MSC lives here
 
 static const char *TAG = "usbmsc";
 
@@ -45,13 +45,15 @@ bool nucleo_usbmsc_pending(void)
     return false;
 }
 
+static tinyusb_msc_storage_handle_t s_msc_handle;   // esp_tinyusb 3.x storage instance
+
 // Spin until any key, then restart back into the normal OS.
 static void wait_then_reboot(void)
 {
     for (;;) {
         nucleo_key_t k = nucleo_kbd_read();
         if (k.key != NK_NONE) {
-            tinyusb_msc_storage_deinit();       // best-effort flush/release before the reset
+            if (s_msc_handle) tinyusb_msc_delete_storage(s_msc_handle);   // best-effort flush/release before the reset
             esp_restart();
         }
         vTaskDelay(pdMS_TO_TICKS(50));
@@ -67,8 +69,12 @@ void nucleo_usbmsc_run(void)
         wait_then_reboot();
     }
 
-    const tinyusb_msc_sdmmc_config_t scfg = { .card = card };
-    esp_err_t e = tinyusb_msc_storage_init_sdmmc(&scfg);
+    // esp_tinyusb 3.x: storage instance first (auto-installs the MSC driver), TinyUSB stack after.
+    const tinyusb_msc_storage_config_t scfg = {
+        .medium.card = card,
+        .mount_point = TINYUSB_MSC_STORAGE_MOUNT_USB,
+    };
+    esp_err_t e = tinyusb_msc_new_storage_sdmmc(&scfg, &s_msc_handle);
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "msc storage init: %s", esp_err_to_name(e));
         const char *err[] = { "USB storage init failed.", "Reset to exit." };
@@ -77,11 +83,13 @@ void nucleo_usbmsc_run(void)
     }
 
     const tinyusb_config_t tcfg = {
-        .device_descriptor = NULL,              // default device descriptor (VID/PID from Kconfig)
-        .string_descriptor = s_msc_str,
-        .string_descriptor_count = sizeof(s_msc_str) / sizeof(s_msc_str[0]),
-        .external_phy = false,
-        .configuration_descriptor = s_msc_cfg,  // explicit storage-only config
+        .descriptor = {
+            .device = NULL,                     // default device descriptor (VID/PID from Kconfig)
+            .string = s_msc_str,
+            .string_count = sizeof(s_msc_str) / sizeof(s_msc_str[0]),
+            .full_speed_config = s_msc_cfg,     // explicit storage-only config
+        },
+        .phy = { .skip_setup = false },         // internal PHY (was .external_phy=false)
     };
     e = tinyusb_driver_install(&tcfg);
     if (e != ESP_OK) {

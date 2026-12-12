@@ -274,7 +274,7 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.ssid[0]) {
             strncpy(s_ssid, (char *)ap.ssid, sizeof(s_ssid) - 1); s_ssid[sizeof(s_ssid) - 1] = 0;
-            strncpy(s_mode, "sta", sizeof(s_mode) - 1);
+            snprintf(s_mode, sizeof(s_mode), "sta");
         }
         start_sntp();                                // sync the clock now that we have internet
     }
@@ -765,7 +765,7 @@ static bool connect_best_known(void)
         ESP_LOGW(TAG, "auto-join '%s' (prio %u, %d dBm)", s_nets[i].ssid, s_nets[i].prio, rssi[a]);
         connect_sta(s_nets[i].ssid, s_nets[i].pass);           // the one join primitive (all-channel, by signal)
         if (s_ip[0]) { strncpy(s_ssid, s_nets[i].ssid, sizeof(s_ssid)-1); s_ssid[sizeof(s_ssid)-1] = 0;
-                       strncpy(s_mode, "sta", sizeof(s_mode)-1); save_config(); ok = true; }
+                       snprintf(s_mode, sizeof(s_mode), "sta"); save_config(); ok = true; }
     }
     if (!ok && m == 0 && !wp_ap_busy(&s_wp, ap_sta_count(), wp_now())) {   // nothing visible matched: blind retry of the most recent
         int r = -1; for (int j = 0; j < s_net_n; j++)   // ...that actually has a stored password
@@ -774,7 +774,7 @@ static bool connect_best_known(void)
             ESP_LOGW(TAG, "no saved net in range; blind retry '%s'", s_nets[r].ssid);
             connect_sta(s_nets[r].ssid, s_nets[r].pass);
             if (s_ip[0]) { strncpy(s_ssid, s_nets[r].ssid, sizeof(s_ssid)-1); s_ssid[sizeof(s_ssid)-1] = 0;
-                           strncpy(s_mode, "sta", sizeof(s_mode)-1); save_config(); ok = true; }
+                           snprintf(s_mode, sizeof(s_mode), "sta"); save_config(); ok = true; }
         }
     }
     if (s_wifi_op_lock) xSemaphoreGive(s_wifi_op_lock);
@@ -914,7 +914,7 @@ bool nucleo_setup_join(const char *ssid, const char *pass)
     // A successful join from the web/native Wi-Fi app is proof the device is configured, so mark setup
     // complete here too. Without this, s_complete was set ONLY by the on-device wizard — a device brought
     // online purely over the web kept complete=false and re-ran the BLOCKING native wizard on EVERY boot.
-    if (ok) { strncpy(s_mode, "sta", sizeof(s_mode) - 1); s_complete = true; save_config(); }
+    if (ok) { snprintf(s_mode, sizeof(s_mode), "sta"); s_complete = true; save_config(); }
     else if (!prev_auto) start_ap();           // was an intentional hotspot: put it back, stable
                                                // (also clears s_want_sta -> stops the driver
                                                //  retrying the bad credentials in background)
@@ -946,7 +946,7 @@ void nucleo_setup_start_ap(void)
 void nucleo_setup_stop_ap(void)
 {
     if (!s_cfg_loaded) { ESP_LOGW(TAG, "stop_ap ignored: setup config not loaded this boot"); return; }   // see start_ap
-    strncpy(s_mode, "sta", sizeof(s_mode) - 1);
+    snprintf(s_mode, sizeof(s_mode), "sta");
     save_config();
     nucleo_setup_apply_network();
 }

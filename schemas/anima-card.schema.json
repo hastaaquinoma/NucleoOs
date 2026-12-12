@@ -34,11 +34,13 @@
       "additionalProperties": false,
       "anyOf": [
         { "required": ["it"] },
-        { "required": ["en"] }
+        { "required": ["en"] },
+        { "required": ["es"] }
       ],
       "properties": {
         "it": { "type": "string", "minLength": 1, "maxLength": 250 },
-        "en": { "type": "string", "minLength": 1, "maxLength": 250 }
+        "en": { "type": "string", "minLength": 1, "maxLength": 250 },
+        "es": { "type": "string", "minLength": 1, "maxLength": 250 }
       }
     },
     "detail": {
@@ -47,7 +49,8 @@
       "additionalProperties": false,
       "properties": {
         "it": { "type": "string", "maxLength": 250 },
-        "en": { "type": "string", "maxLength": 250 }
+        "en": { "type": "string", "maxLength": 250 },
+        "es": { "type": "string", "maxLength": 250 }
       }
     },
     "ask": {
@@ -56,11 +59,13 @@
       "additionalProperties": false,
       "anyOf": [
         { "required": ["it"] },
-        { "required": ["en"] }
+        { "required": ["en"] },
+        { "required": ["es"] }
       ],
       "properties": {
         "it": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-        "en": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        "en": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "es": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
     "source": {
@@ -70,7 +75,7 @@
     "lang_primary": {
       "type": "string",
       "description": "Language the card was authored in; 'bi' when both replies are first-class. Build-side only (not shipped to the device).",
-      "enum": ["it", "en", "bi"]
+      "enum": ["it", "en", "es", "bi", "tri"]
     },
     "tags": {
       "type": "array",

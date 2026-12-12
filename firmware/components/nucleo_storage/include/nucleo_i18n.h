@@ -24,6 +24,9 @@ bool nucleo_i18n_is_en(void);
 // (en/es/fr/de) — use !nucleo_i18n_is_it() rather than is_en() for that choice, as nucleo_tr() does.
 bool nucleo_i18n_is_it(void);
 
+// True only for Spanish ("es"). Ruta A: ANIMA/voice paths use it to select ES patterns/replies.
+bool nucleo_i18n_is_es(void);
+
 // The active OS language code verbatim ("it","en","es","fr","de",…). settings.json -> ui.language is
 // the single OS-wide signal; this returns exactly what was set, so the web keeps the precise choice.
 const char *nucleo_i18n_lang(void);

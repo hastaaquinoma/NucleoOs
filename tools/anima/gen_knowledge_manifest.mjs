@@ -19,7 +19,9 @@ const OUT = join(REPO, 'firmware', 'components', 'nucleo_anima', 'nucleo_knowled
 // (closure/provenance) for now, hashed too so a future device closure tier can verify them.
 const FILES = [
   ['facets.it.jsonl', 'VKL_FACETS_IT_SHA256'], ['facets.en.jsonl', 'VKL_FACETS_EN_SHA256'],
+  ['facets.es.jsonl', 'VKL_FACETS_ES_SHA256'],
   ['mind.it.jsonl', 'VKL_MIND_IT_SHA256'], ['mind.en.jsonl', 'VKL_MIND_EN_SHA256'],
+  ['mind.es.jsonl', 'VKL_MIND_ES_SHA256'],
 ];
 const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 

@@ -118,11 +118,13 @@ esp_err_t nucleo_usbhid_start(void)
 {
     if (s_installed) return ESP_OK;
     const tinyusb_config_t cfg = {
-        .device_descriptor = NULL,                  // default device descriptor (VID/PID from Kconfig)
-        .string_descriptor = s_str_desc,
-        .string_descriptor_count = sizeof(s_str_desc) / sizeof(s_str_desc[0]),
-        .external_phy = false,
-        .configuration_descriptor = s_cfg_desc,
+        .descriptor = {
+            .device = NULL,                         // default device descriptor (VID/PID from Kconfig)
+            .string = s_str_desc,
+            .string_count = sizeof(s_str_desc) / sizeof(s_str_desc[0]),
+            .full_speed_config = s_cfg_desc,
+        },
+        .phy = { .skip_setup = false },             // internal PHY (was .external_phy=false)
     };
     esp_err_t e = tinyusb_driver_install(&cfg);
     if (e == ESP_OK) { s_installed = true; ESP_LOGI(TAG, "USB HID keyboard up"); }
@@ -193,11 +195,13 @@ esp_err_t nucleo_usbhid_start_fido(void)
     if (s_installed) return ESP_OK;
     s_mode = 1;
     const tinyusb_config_t cfg = {
-        .device_descriptor = NULL,
-        .string_descriptor = s_fido_str_desc,
-        .string_descriptor_count = sizeof(s_fido_str_desc) / sizeof(s_fido_str_desc[0]),
-        .external_phy = false,
-        .configuration_descriptor = s_fido_cfg_desc,
+        .descriptor = {
+            .device = NULL,
+            .string = s_fido_str_desc,
+            .string_count = sizeof(s_fido_str_desc) / sizeof(s_fido_str_desc[0]),
+            .full_speed_config = s_fido_cfg_desc,
+        },
+        .phy = { .skip_setup = false },             // internal PHY (was .external_phy=false)
     };
     esp_err_t e = tinyusb_driver_install(&cfg);
     if (e == ESP_OK) { s_installed = true; ESP_LOGI(TAG, "USB FIDO security key up"); }

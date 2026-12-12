@@ -1,6 +1,7 @@
-// BMI270 6-axis IMU on the Cardputer ADV, exposed as a simple TILT controller (accelerometer only;
-// the gyro stays off to save power). Pure ESP-IDF i2c_master — mirrors the ES8311 codec: it attaches
-// to the keyboard-owned system I2C bus and is a hard no-op on the original Cardputer.
+// BMI270 6-axis IMU on the Cardputer ADV, exposed primarily as a TILT controller
+// (accelerometer) plus gyroscope and die temperature (nucleo_imu_gyro / nucleo_imu_temp).
+// Pure ESP-IDF i2c_master — mirrors the ES8311 codec: it attaches to the keyboard-owned
+// system I2C bus and is a hard no-op on the original Cardputer.
 #pragma once
 #include "nucleo_imu_motion.h"   // nk_motion_t (coarse motion state)
 #ifdef __cplusplus
@@ -59,6 +60,16 @@ float nucleo_imu_energy(void);
 // ~50 Hz to feed it). 0 when the IMU is absent. nucleo_imu_steps_reset() zeroes the running count.
 unsigned nucleo_imu_steps(void);
 void     nucleo_imu_steps_reset(void);
+
+// Gyroscope readout in deg/s on the CHIP axes (unmapped raw X/Y/Z, +/-500 dps range).
+// Throttled: the bus is read at most every 250 ms and the cached values are served in
+// between, so polling freely (e.g. /api/status) cannot flood the shared I2C bus.
+// Returns false (zeros) when the IMU is absent / no read has succeeded yet.
+bool nucleo_imu_gyro(float *x, float *y, float *z);
+
+// Die temperature in degC (BMI270 internal temp sensor, 23 + raw/512). Same 250 ms cache
+// throttle as nucleo_imu_gyro. Returns false (0) when absent / unread yet.
+bool nucleo_imu_temp(float *celsius);
 
 // Bubble-level readout for the native level app: *lx,*ly (screen-plane gravity, -1..1; 0,0 = level;
 // points to the LOW side: +x = right edge low, +y = bottom edge low) and *deg (tilt from flat).

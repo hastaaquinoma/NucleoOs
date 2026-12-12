@@ -70,7 +70,7 @@ print("[anima] corpus:", ", ".join(f"{k}={v}" for k, v in counts.items()), f"(to
 from collections import defaultdict as _dd
 _h = _dd(set)
 for _c in cards:
-    for _lang in ("it", "en"):
+    for _lang in ("it", "en", "es"):
         for _a in _c["ask"].get(_lang, []):
             _h[_a.strip().lower()].add(_c["id"])
 _dups = {k: v for k, v in _h.items() if len(v) > 1}
@@ -79,7 +79,7 @@ if _dups:
     for _k, _v in list(_dups.items())[:6]:
         print(f"           '{_k[:48]}' on {sorted(_v)}")
 
-# ---- answer blob (bilingual) ------------------------------------------------------------
+# ---- answer blob (bilingual IT/EN, or trilingual AKB6 when any card carries ES) ------------
 def cstr(s, cap=360):
     # Clip to `cap` bytes at a CLEAN boundary — never mid-word or mid-UTF-8-codepoint. Prefer a sentence
     # end, else a word break + ellipsis. (Device reply buffers are 384; cap 360 leaves headroom.)
@@ -99,10 +99,14 @@ def cstr(s, cap=360):
         while b and (b[-1] & 0xC0) == 0x80: b = b[:-1]
     return struct.pack("<H", len(b)) + b
 # AKB3 answer record: u8 action | cstr arg | cstr reply_it | cstr reply_en | cstr detail_it | cstr detail_en
+# AKB6 (Ruta A): the same record with reply_es | detail_es appended; magic AKB6 iff any card has ES.
+HAS_ES = any(l[6] or l[7] for l in LABELS)
 ans_off, blob = [], bytearray()
-for act, arg, rit, ren, dit, den, _ in LABELS:
+for act, arg, rit, ren, dit, den, res, des, _ in LABELS:
     ans_off.append(len(blob))
     blob += struct.pack("<B", A.ACT[act]) + cstr(arg) + cstr(rit) + cstr(ren) + cstr(dit) + cstr(den)
+    if HAS_ES:
+        blob += cstr(res) + cstr(des)
 
 # ---- vectors (one per phrasing) + k-means -----------------------------------------------
 # Dedup within each card: drop a phrasing whose vector is ~identical (cos > 0.97) to one already
@@ -111,7 +115,7 @@ for act, arg, rit, ren, dit, den, _ in LABELS:
 DEDUP_COS = 0.97
 vecs, vlab = [], []
 dropped = 0
-for li, (_, _, _, _, _, _, phrs) in enumerate(LABELS):
+for li, (_, _, _, _, _, _, _, _, phrs) in enumerate(LABELS):
     kept = []
     for p in phrs:
         v = encode_unit(p)
@@ -151,7 +155,7 @@ def q8(v): return np.clip(np.round(v*127), -127, 127).astype(np.int8)
 
 answers_start = 16 + K*D + K*8 + N*(D+4)
 with open(OUT, "wb") as f:
-    f.write(b"AKB3"); f.write(struct.pack("<III", D, K, N))
+    f.write(b"AKB6" if HAS_ES else b"AKB3"); f.write(struct.pack("<III", D, K, N))
     f.write(q8(centroids).tobytes())
     for c in range(K): f.write(struct.pack("<II", int(dir_off[c]), int(dir_cnt[c])))
     for i in order:

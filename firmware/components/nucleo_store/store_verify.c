@@ -1,8 +1,8 @@
 // App store signatures. See store_verify.h.
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include "store_verify.h"
-#include "mbedtls/ecdsa.h"
-#include "mbedtls/ecp.h"
+#include "mbedtls/private/ecdsa.h"
+#include "mbedtls/private/ecp.h"
 #include <string.h>
 
 bool st_verify(const char *key_id, const uint8_t hash[32], const uint8_t *sig, size_t siglen)

@@ -650,7 +650,7 @@ static void save_base_init(gb_session_t *s)
 
 // ── save RAM ────────────────────────────────────────────────────────────────────────────────────
 // "<save_base>.sav". Written to "<save_base>.sav.tmp" first and renamed over the old file: the device
-// runs on a 120 mAh cell, and a save cut short by a flat battery must cost the last few seconds of
+// runs on a small cell, and a save cut short by a flat battery must cost the last few seconds of
 // play, never the whole save. FATFS cannot rename onto an existing name, so the old file is removed in
 // between — and a load that finds no .sav falls back to a .tmp left by exactly that gap.
 static void sav_name(const gb_session_t *s, char *out, size_t n, bool tmp)

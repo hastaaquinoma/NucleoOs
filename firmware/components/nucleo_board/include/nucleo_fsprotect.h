@@ -111,7 +111,7 @@ static inline bool nucleo_fs_is_protected(const char *abs)
     //    the heavy immutable knowledge is protected, everything else there (learned cards,
     //    teacher.json key, sessions, telemetry, *.vec, profile) is user state and stays free.
     if (nucleo_fs__seg(rel, "data/anima")) {
-        if (nucleo_fs__seg(rel, "data/anima/akb5")) return true;        // 47 knowledge shards
+        if (nucleo_fs__seg(rel, "data/anima/akb5") || nucleo_fs__seg(rel, "data/anima/akb5-es")) return true;   // Ruta A: ES shards        // 47 knowledge shards
         const char *b = nucleo_fs__base(rel);
         if (strncasecmp(b, "anima-", 6) == 0) return true;             // encoder/index/akb5 .bin/.json/.prov
         if (strncasecmp(b, "dict-",  5) == 0) return true;             // translation dictionaries

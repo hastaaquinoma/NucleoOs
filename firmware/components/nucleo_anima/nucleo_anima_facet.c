@@ -13,7 +13,8 @@
 #include <stdio.h>
 #ifndef ANIMA_HOST
 #include "esp_log.h"
-#include "mbedtls/sha256.h"
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1   // IDF6.x/TF-PSA: sha256 decls live under this gate
+#include "mbedtls/private/sha256.h"
 #include "nucleo_knowledge_manifest.h"   // VKL_FACETS_{IT,EN}_SHA256 — the firmware-embedded root of trust
 #endif
 
@@ -175,6 +176,9 @@ static const char *const OCC_LEADS[] = {
     "qual era il lavoro di ", "qual e il lavoro di ", "qual era la professione di ", "qual era il mestiere di ",
     "what was the occupation of ", "what was the profession of ", "what was the job of ",
     "what was the role of ", "occupation of ", "profession of ",
+    // ES (Ruta A; folded text, unaccented forms)
+    "a que se dedicaba ", "a que se dedica ", "cual era la ocupacion de ", "cual era el trabajo de ",
+    "cual era la profesion de ", "de que trabajaba ", "en que trabajaba ", "ocupacion de ", "profesion de ",
     NULL,
 };
 static const char *const GEN_LEADS[] = {
@@ -182,16 +186,19 @@ static const char *const GEN_LEADS[] = {
     "qual e il sesso di ", "qual e il genere di ", "che genere e ",
     "what gender is ", "what gender was ", "what sex is ", "what sex was ",
     "what is the gender of ", "what is the sex of ",
+    "cual es el genero de ", "cual es el sexo de ", "de que genero es ", "de que sexo es ",
+    "que genero tiene ", "que sexo tiene ",
     NULL,
 };
 // tail markers for gender: the name PRECEDES a man-or-woman disjunction.
 static const char *const GEN_TAILS[] = {
     " uomo o donna", " donna o uomo", " maschio o femmina", " femmina o maschio",
     " a man or a woman", " a woman or a man", " male or female", " female or male",
+    " hombre o mujer", " mujer u hombre", " macho o hembra", " hembra o macho",
     NULL,
 };
 
-static bool answer_occupation(const char *nf, bool en, anima_result_t *r) {
+static bool answer_occupation(const char *nf, bool en, bool es, bool es_data, anima_result_t *r) {
     for (int i = 0; OCC_LEADS[i]; i++) {
         const char *p = ff_wb(nf, OCC_LEADS[i]);
         if (!p) continue;
@@ -199,16 +206,17 @@ static bool answer_occupation(const char *nf, bool en, anima_result_t *r) {
         clean_name(name);
         char qslug[FF_SLUG]; ff_slug(name, qslug, sizeof qslug);
         char val[FF_VAL], label[FF_VAL];
-        if (!facet_lookup(qslug, "occupation", en ? "en" : "it", val, sizeof val, label, sizeof label)) continue;
+        if (!facet_lookup(qslug, "occupation", es_data ? "es" : (en || es) ? "en" : "it", val, sizeof val, label, sizeof label)) continue;
         fill(r, "occupation", label);
-        if (en) snprintf(r->reply, sizeof r->reply, "%s was %s %s.", label, art_en(val), val);
-        else    snprintf(r->reply, sizeof r->reply, "%s era %s.", label, val);
+        if (es)       snprintf(r->reply, sizeof r->reply, "%s era %s.", label, val);
+        else if (en)  snprintf(r->reply, sizeof r->reply, "%s was %s %s.", label, art_en(val), val);
+        else          snprintf(r->reply, sizeof r->reply, "%s era %s.", label, val);
         return true;
     }
     return false;
 }
 
-static bool answer_gender(const char *nf, bool en, anima_result_t *r) {
+static bool answer_gender(const char *nf, bool en, bool es, bool es_data, anima_result_t *r) {
     char name[FF_LO] = "";
     for (int i = 0; GEN_LEADS[i] && !name[0]; i++) {
         const char *p = ff_wb(nf, GEN_LEADS[i]);
@@ -224,11 +232,12 @@ static bool answer_gender(const char *nf, bool en, anima_result_t *r) {
     clean_name(name);
     char qslug[FF_SLUG]; ff_slug(name, qslug, sizeof qslug);
     char val[FF_VAL], label[FF_VAL];
-    if (!facet_lookup(qslug, "gender", en ? "en" : "it", val, sizeof val, label, sizeof label)) return false;
-    bool female = strstr(val, "donna") || strstr(val, "woman");
+    if (!facet_lookup(qslug, "gender", es_data ? "es" : (en || es) ? "en" : "it", val, sizeof val, label, sizeof label)) return false;
+    bool female = strstr(val, "donna") || strstr(val, "woman") || strstr(val, "mujer");
     fill(r, "gender", label);
-    if (en) snprintf(r->reply, sizeof r->reply, "%s is a %s.", label, female ? "woman" : "man");
-    else    snprintf(r->reply, sizeof r->reply, female ? "%s è una donna." : "%s è un uomo.", label);
+    if (es)      snprintf(r->reply, sizeof r->reply, female ? "%s es una mujer." : "%s es un hombre.", label);
+    else if (en) snprintf(r->reply, sizeof r->reply, "%s is a %s.", label, female ? "woman" : "man");
+    else         snprintf(r->reply, sizeof r->reply, female ? "%s è una donna." : "%s è un uomo.", label);
     return true;
 }
 
@@ -251,7 +260,7 @@ static void isa_scan(const char *path, const char *qslug, bool *has_place, bool 
         if (!ff_json(line, "rel", rl, sizeof rl) || strcmp(rl, "isa") != 0) continue;
         if (!ff_json(line, "subject", subj, sizeof subj)) continue;
         if (!ff_json(line, "value", v, sizeof v)) continue;
-        if ((strstr(v, "luogo") || strstr(v, "place")) && !strcmp(subj, qslug)) { *has_place = true; }
+        if ((strstr(v, "luogo") || strstr(v, "place") || strstr(v, "lugar")) && !strcmp(subj, qslug)) { *has_place = true; }
         else if ((strstr(v, "persona") || strstr(v, "person")) && ff_seg_match(subj, qslug)) {
             *has_person = true;
             bool ex = !strcmp(subj, qslug); int cl = (int)strlen(subj);
@@ -273,6 +282,7 @@ static int isa_kind(const char *qslug, const char *lang, char *plabel, size_t lc
     bool has_place = false, has_person = false; char pl[FF_VAL] = ""; int pbest = 1 << 30;
     isa_scan(NUCLEO_SD_MOUNT "/data/anima/learned/facets.it.jsonl", qslug, &has_place, &has_person, pl, sizeof pl, &pbest);
     isa_scan(NUCLEO_SD_MOUNT "/data/anima/learned/facets.en.jsonl", qslug, &has_place, &has_person, pl, sizeof pl, &pbest);
+    isa_scan(NUCLEO_SD_MOUNT "/data/anima/learned/facets.es.jsonl", qslug, &has_place, &has_person, pl, sizeof pl, &pbest);   // Ruta A (absent -> no-op)
     if (has_place) return 2;
     if (has_person) { snprintf(plabel, lcap, "%s", pl); return 1; }
     return 0;
@@ -286,7 +296,8 @@ static void strip_lead_words(char *s) {
         "e ", "si trova ", "si trovava ", "fa parte ", "fa parte del ", "fa parte della ", "fa parte dei ",
         "the ", "the city of ", "city of ", "citta di ", "citta ", "stato di ", "stato ", "nazione di ",
         "nazione ", "paese di ", "paese ", "regione di ", "regione ", "il ", "lo ", "la ", "l ", "i ", "gli ",
-        "del ", "dello ", "della ", "dei ", "di ", "in ", "su ", "sul ", "sulla ", "sullo ", "sui ", "esattamente ", NULL };
+        "del ", "dello ", "della ", "dei ", "di ", "in ", "su ", "sul ", "sulla ", "sullo ", "sui ", "esattamente ",
+        "las ", "los ", "el ", "una ", "un ", "esta en ", "esta ", NULL };
     for (bool again = true; again; ) {
         again = false;
         while (*s == ' ') memmove(s, s + 1, strlen(s));
@@ -308,13 +319,16 @@ static const char *const PLACE_LEADS[] = {
     "what continent is ", "which continent is ", "what is the capital of ", "what is the capital city of ",
     "capital city of ", "capital of ", "where is ", "what country is ", "in which country is ",
     "in what country is ", "what state is ",
+    // ES (Ruta A; folded text)
+    "en que continente ", "en cual continente ", "en que pais ", "en que pais esta ", "en que estado ",
+    "donde esta ", "donde se encuentra ", "cual es la capital de ", "de que pais es ",
     NULL,
 };
 
 // Honest type refusal: "in che continente è Einstein?" -> Einstein is a person, not a place. Source-
 // anchored on the isa facet; stops the cascade so no L1 bio dodges the category error. Returns false
 // (and the cascade continues into the geo/KGE tier) when the subject is a place or unknown.
-static bool answer_typegate(const char *nf, bool en, anima_result_t *r) {
+static bool answer_typegate(const char *nf, bool en, bool es, anima_result_t *r) {
     for (int i = 0; PLACE_LEADS[i]; i++) {
         const char *p = ff_wb(nf, PLACE_LEADS[i]);
         if (!p) continue;
@@ -324,8 +338,9 @@ static bool answer_typegate(const char *nf, bool en, anima_result_t *r) {
         char plabel[FF_VAL];
         if (isa_kind(qslug, en ? "en" : "it", plabel, sizeof plabel) == 1) {
             fill(r, "isa", plabel);
-            if (en) snprintf(r->reply, sizeof r->reply, "%s is a person, not a place.", plabel);
-            else    snprintf(r->reply, sizeof r->reply, "%s è una persona, non un luogo.", plabel);
+            if (es)      snprintf(r->reply, sizeof r->reply, "%s es una persona, no un lugar.", plabel);
+            else if (en) snprintf(r->reply, sizeof r->reply, "%s is a person, not a place.", plabel);
+            else         snprintf(r->reply, sizeof r->reply, "%s è una persona, non un luogo.", plabel);
             return true;
         }
         // a place or unknown subject for THIS lead -> keep trying other leads (no early bail), then defer.
@@ -338,16 +353,16 @@ static bool answer_typegate(const char *nf, bool en, anima_result_t *r) {
 // A tampered/missing knowledge file -> this tier ABSTAINS (fail-safe), so the device never answers from
 // knowledge it can't authenticate. Lazy + cached (the hash is computed once per language). On the host
 // harness (logic-only gates, no mbedtls) it's a no-op so the gate stays green.
-static bool facets_trusted(bool en) {
+static bool facets_trusted_idx(int idx) {   // 0=it 1=en 2=es (Ruta A)
 #ifdef ANIMA_HOST
-    (void)en; return true;
+    (void)idx; return true;
 #else
-    static int cache[2] = { -1, -1 };
-    int idx = en ? 1 : 0;
+    static int cache[3] = { -1, -1, -1 };
+    static const char *const LANGS[3] = { "it", "en", "es" };
+    static const char *const WANTS[3] = { VKL_FACETS_IT_SHA256, VKL_FACETS_EN_SHA256, VKL_FACETS_ES_SHA256 };
     if (cache[idx] >= 0) return cache[idx] != 0;
     char path[160];
-    snprintf(path, sizeof path, NUCLEO_SD_MOUNT "/data/anima/learned/facets.%s.jsonl", en ? "en" : "it");
-    const char *want = en ? VKL_FACETS_EN_SHA256 : VKL_FACETS_IT_SHA256;
+    snprintf(path, sizeof path, NUCLEO_SD_MOUNT "/data/anima/learned/facets.%s.jsonl", LANGS[idx]);
     FILE *f = fopen(path, "rb");
     if (!f) { cache[idx] = 0; return false; }
     mbedtls_sha256_context c; mbedtls_sha256_init(&c); mbedtls_sha256_starts(&c, 0);
@@ -356,20 +371,22 @@ static bool facets_trusted(bool en) {
     fclose(f);
     unsigned char dig[32]; mbedtls_sha256_finish(&c, dig); mbedtls_sha256_free(&c);
     char hex[65]; for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", dig[i]);
-    cache[idx] = (strcmp(hex, want) == 0) ? 1 : 0;
-    if (!cache[idx]) ESP_LOGW("anima.vkl", "facets.%s.jsonl integrity FAILED (tampered SD?) -> abstaining", en ? "en" : "it");
+    cache[idx] = (strcmp(hex, WANTS[idx]) == 0) ? 1 : 0;
+    if (!cache[idx]) ESP_LOGW("anima.vkl", "facets.%s.jsonl integrity FAILED (tampered SD?) -> abstaining", LANGS[idx]);
     return cache[idx] != 0;
 #endif
 }
+static bool facets_trusted(bool en) { return facets_trusted_idx(en ? 1 : 0); }
 
 // Public entry: try to answer a typed-facet question. Returns 1 (and fills *r) on a grounded hit;
 // 0 = not a facet question OR the entity isn't known for that facet (abstain -> cascade continues).
-int nucleo_anima_facet(const char *raw, bool en, anima_result_t *r) {
+int nucleo_anima_facet(const char *raw, bool en, bool es, anima_result_t *r) {
     if (!raw || !*raw) return 0;
-    if (!facets_trusted(en)) return 0;          // unauthenticated SD knowledge -> abstain (fail-safe)
+    bool es_data = es && facets_trusted_idx(2);   // Ruta A: authenticated ES facets when shipped
+    if (!es_data && !facets_trusted(en)) return 0;   // unauthenticated SD knowledge -> abstain (fail-safe)
     char nf[FF_LO]; prep_fold(raw, nf, sizeof nf);
-    if (answer_occupation(nf, en, r)) return 1;
-    if (answer_gender(nf, en, r)) return 1;
-    if (answer_typegate(nf, en, r)) return 1;
+    if (answer_occupation(nf, en, es, es_data, r)) return 1;
+    if (answer_gender(nf, en, es, es_data, r)) return 1;
+    if (answer_typegate(nf, en, es, r)) return 1;
     return 0;
 }

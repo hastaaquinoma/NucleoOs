@@ -15,8 +15,9 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_log.h"
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1   // IDF6.x/TF-PSA: md_hmac_* decls live under this gate
 #include "mbedtls/md.h"
-#include "mbedtls/pkcs5.h"
+#include "mbedtls/private/pkcs5.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -52,7 +53,15 @@ static int sw_hmac(void *u, const uint8_t *key, int klen, const uint8_t *msg, in
     (void)u;
     const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
     if (!info) return -1;
-    return mbedtls_md_hmac(info, key, klen, msg, mlen, out) == 0 ? 0 : -1;
+    // IDF6.x/TF-PSA-Crypto removed the one-shot mbedtls_md_hmac(); incremental sequence instead.
+    mbedtls_md_context_t ctx;
+    mbedtls_md_init(&ctx);
+    int rc = mbedtls_md_setup(&ctx, info, 1)
+          || mbedtls_md_hmac_starts(&ctx, key, (size_t)klen)
+          || mbedtls_md_hmac_update(&ctx, msg, (size_t)mlen)
+          || mbedtls_md_hmac_finish(&ctx, out);
+    mbedtls_md_free(&ctx);
+    return rc == 0 ? 0 : -1;
 }
 static int sw_kdf(void *u, const char *pass, int pl, const uint8_t *salt, int sl, uint8_t out[SW_PSK_LEN]) {
     (void)u;

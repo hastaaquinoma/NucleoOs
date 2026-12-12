@@ -29,10 +29,11 @@ TEACHER = "intfloat/multilingual-e5-small"
 D, H        = 192, 16384
 NGRAMS, WORD_N = (3, 4, 5), 2
 N_IT, N_EN  = 100000, 100000   # full factory scale (matches distill.py) for a shippable encoder
+N_ES        = int(os.environ.get("ANIMA_N_ES", "0"))   # Ruta A: >0 trains the trilingual (IT+EN+ES) encoder; spa_sentences.tsv.bz2 must be in .cache/
 EPOCHS      = 22
 AUG_PROB    = 0.5              # treatment: fraction of student inputs replaced with a perturbed variant
 KEYS = "abcdefghilmnopqrstuvz "
-print(f"[ab] device={DEV} table={H}x{D} N={N_IT}+{N_EN} epochs={EPOCHS} aug_p={AUG_PROB}")
+print(f"[ab] device={DEV} table={H}x{D} N={N_IT}+{N_EN}+{N_ES} epochs={EPOCHS} aug_p={AUG_PROB}")
 
 # ---- features (identical to anima_lib / device) ----------------------------------------------
 def fnv1a(b):
@@ -115,6 +116,9 @@ def export(model, name, extra):
 def main():
     t0 = time.time()
     sents = sentences("ita", N_IT) + sentences("eng", N_EN)
+    if N_ES:   # Ruta A: Spanish stream (Tatoeba spa_sentences.tsv.bz2 in .cache; teacher e5 is multilingual)
+        sents += sentences("spa", N_ES)
+        print(f"[ab] +Spanish stream: {N_ES} sentences (trilingual encoder)")
     print(f"[ab] corpus {len(sents)} sentences")
     # teacher targets (cached to disk: identical for both arms)
     tcache = os.path.join(CACHE, f"teacher_{len(sents)}_{D}.npy")
@@ -161,7 +165,9 @@ def main():
 
     # A/B already proven at fast config; ship-build trains ONLY the augmented (treatment) encoder.
     print("[ab] training TREATMENT (augmented, full scale)...")
-    export(train(True), "anima-it-encoder.aug", {"aug": True, "aug_prob": AUG_PROB, "epochs": EPOCHS, "n": N_IT+N_EN})
+    _out = os.environ.get("ANIMA_ENC_OUT", "anima-it-encoder.aug")   # e.g. anima-es-encoder.aug for the ES pack build
+    export(train(True), _out, {"aug": True, "aug_prob": AUG_PROB, "epochs": EPOCHS, "n": N_IT+N_EN+N_ES,
+                               "languages": ["it", "en"] + (["es"] if N_ES else [])})
     print(f"[ab] done {time.time()-t0:.0f}s")
 
 if __name__ == "__main__":

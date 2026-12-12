@@ -44,6 +44,14 @@ static void wr_seq(const uint8_t seq[][2], int n) { for (int i = 0; i < n; i++) 
 void nucleo_codec_init(void *i2c_bus)
 {
     if (!i2c_bus) return;                 // original Cardputer: no ES8311 on the bus
+    // Real presence probe: i2c_master_bus_add_device() alone never touches the wire, so
+    // without this a wedged/absent codec looked "present" (s_dev != NULL) while every
+    // register write silently NACKed. A probe ACK is the honest existence test (the
+    // ES8311 has no readable ID register to check instead).
+    if (i2c_master_probe((i2c_master_bus_handle_t)i2c_bus, ES8311_ADDR, 50) != ESP_OK) {
+        ESP_LOGW(TAG, "ES8311 @0x18 did not ACK -> treated as absent (audio path falls back)");
+        return;
+    }
     i2c_device_config_t dc = { .dev_addr_length = I2C_ADDR_BIT_LEN_7,
                                .device_address = ES8311_ADDR, .scl_speed_hz = 400000 };
     if (i2c_master_bus_add_device((i2c_master_bus_handle_t)i2c_bus, &dc, &s_dev) != ESP_OK) {

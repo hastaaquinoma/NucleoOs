@@ -5,26 +5,44 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include "fido_port.h"
 #include <string.h>
-#include "mbedtls/entropy.h"
-#include "mbedtls/ctr_drbg.h"
-#include "mbedtls/sha256.h"
+#include "mbedtls/private/entropy.h"
+#include "mbedtls/private/ctr_drbg.h"
+#include "mbedtls/private/sha256.h"
 #include "mbedtls/md.h"
-#include "mbedtls/ecp.h"
-#include "mbedtls/ecdsa.h"
-#include "mbedtls/gcm.h"
+#include "mbedtls/private/ecp.h"
+#include "mbedtls/private/ecdsa.h"
+#include "mbedtls/private/gcm.h"
 
 static mbedtls_entropy_context  s_entropy;
 static mbedtls_ctr_drbg_context s_drbg;
 static bool s_seeded = false;
 
+#include "mbedtls/version.h"   // for MBEDTLS_VERSION_NUMBER (the guards below)
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+#include <psa/crypto.h>   // mbedTLS 4 removed the entropy module; seed the DRBG from PSA random
+static int entropy_psa(void *ctx, unsigned char *buf, size_t len) {
+    (void)ctx;
+    return psa_generate_random(buf, len) == PSA_SUCCESS ? 0 : -1;
+}
+#endif
+
 static int ensure_drbg(void) {
     if (s_seeded) return 0;
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    psa_crypto_init();
+    mbedtls_ctr_drbg_init(&s_drbg);
+    const char *pers = "nucleo-fido";
+    if (mbedtls_ctr_drbg_seed(&s_drbg, entropy_psa, NULL,
+                              (const unsigned char *)pers, strlen(pers)) != 0)
+        return -1;
+#else
     mbedtls_entropy_init(&s_entropy);
     mbedtls_ctr_drbg_init(&s_drbg);
     const char *pers = "nucleo-fido";
     if (mbedtls_ctr_drbg_seed(&s_drbg, mbedtls_entropy_func, &s_entropy,
                               (const unsigned char *)pers, strlen(pers)) != 0)
         return -1;
+#endif
     s_seeded = true;
     return 0;
 }

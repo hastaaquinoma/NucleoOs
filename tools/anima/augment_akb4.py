@@ -24,8 +24,8 @@ import numpy as np
 def augment(path):
     with open(path, "rb") as f:
         buf = bytearray(f.read())
-    if bytes(buf[:4]) != b"AKB3":
-        sys.exit(f"not an AKB3 index: magic={bytes(buf[:4])!r}")
+    if bytes(buf[:4]) not in (b"AKB3", b"AKB6"):   # AKB6 = trilingual records (Ruta A); body layout identical
+        sys.exit(f"not an AKB3/AKB6 index: magic={bytes(buf[:4])!r}")
     D, K, N = struct.unpack_from("<III", buf, 4)
     if D % 64 != 0:
         sys.exit(f"D={D} not a multiple of 64 (needed for clean uint64 popcount)")

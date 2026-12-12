@@ -302,7 +302,7 @@ bool nucleo_anima_pcg_detect(const char *query, const char *lang);
 // generation -> cannot hallucinate; returns 0 (abstain) on an unknown entity or a wrong-type subject
 // (a place has no occupation). Runs before the fuzzy L1/KGE tiers so a precise typed answer wins; `died`
 // stays with the KGE (relational), categorical facets live here (the KGE's many-to-one fan-in won't cleanup).
-int nucleo_anima_facet(const char *raw, bool en, anima_result_t *r);
+int nucleo_anima_facet(const char *raw, bool en, bool es, anima_result_t *r);  // Ruta A: es selects ES patterns/replies (data trusted via EN fallback until facets.es lands)
 
 // CROSS-SUBSTRATE GROUNDED VERIFICATION (ANIMA Forge, docs/anima-forge.md): judge a STRUCTURED claim
 // extracted from a GENERATIVE answer (the browser M4 local-LLM, or M3/Grok) against the device's own

@@ -75,7 +75,7 @@ nap_exports:
     .word .Lnap_n61, _ZN4lgfx2v18LGFXBase11drawEllipseEllll
     .word .Lnap_n62, _ZN4lgfx2v18LGFXBase11draw_stringEPKcllNS0_9textdatum11textdatum_tEPKNS0_5IFontE
     .word .Lnap_n63, _ZN4lgfx2v18LGFXBase11fillEllipseEllll
-    .word .Lnap_n64, _ZN4lgfx2v18LGFXBase11getClipRectEPlS2_S2_S2_
+    .word .Lnap_n64, _ZN4lgfx2v18LGFXBase11getClipRectEPiS2_S2_S2_   /* M5GFX 0.2.36: int32_t* params (was long*); shim in nucleo_app.cpp provides the symbol, export NAME below stays the old one for installed native apps */
     .word .Lnap_n65, _ZN4lgfx2v18LGFXBase11setClipRectEllll
     .word .Lnap_n66, _ZN4lgfx2v18LGFXBase11setRotationEj
     .word .Lnap_n67, _ZN4lgfx2v18LGFXBase12drawTriangleEllllll

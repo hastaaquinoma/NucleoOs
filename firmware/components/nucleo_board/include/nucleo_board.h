@@ -21,9 +21,15 @@
 #define NUCLEO_CFG_MOUNT     "/cfg"
 #define NUCLEO_CFG_LABEL     "cfg"
 
-// Reference pins for other peripherals (handled by M5GFX/M5Unified in nucleo_ui).
-// Display ST7789 (SPI2): MOSI 35, SCLK 36, CS 37, DC 34, RST 33, BL 38, 240x135.
-// Speaker I2S: BCLK 41, WS 43, DOUT 42, DIN 46 (mic).   I2C: SDA 2, SCL 1.
+// Reference pins for other peripherals (the display is driven inside M5GFX in nucleo_ui;
+// the rest are pure ESP-IDF in their own components — macros only where a pin is shared):
+//   Display ST7789 (M5GFX owns it on SPI3_HOST, see the SD note above): MOSI 35, SCLK 36,
+//     CS 37, DC 34, RST 33, BL 38, 240x135. (The ADV's WS2812 LED data is GPIO21 and its
+//     VDD shares the BL rail — see nucleo_led.)
+//   Speaker/mic I2S (same numbers on both boards): BCLK 41, WS 43, DOUT 42, DIN 46.
+//   System I2C (ADV only, owned by nucleo_kbd): SDA 8, SCL 9 — TCA8418 keyboard, ES8311
+//     codec and BMI270 IMU all hang off it. NOT SDA2/SCL1: those are the Grove port pins
+//     (G2=SDA, G1=SCL), used by nucleo_gpio's generic Grove I2C bus.
 
 // Built-in PDM microphone (SPM1423) for the voice recorder. The Cardputer wires
 // the PDM clock to GPIO43 and the PDM data line to GPIO46. Used by nucleo_recorder.

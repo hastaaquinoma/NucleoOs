@@ -276,16 +276,23 @@ static nucleo_key_t gpio_read(void)
 // ============================================================================
 //  Public API
 // ============================================================================
+static bool s_tca_ok;   // ADV only: TCA8418 bus+device came up (false = keyboard dead, see init)
+
 void nucleo_kbd_init(void)
 {
     s_adv = nucleo_ui_is_adv();
-    if (s_adv && tca_init()) {
-        ESP_LOGI("kbd", "Cardputer ADV keyboard (TCA8418 @0x34)");
-    } else {
-        if (s_adv) ESP_LOGW("kbd", "ADV detected but TCA8418 init failed -> GPIO fallback");
-        s_adv = false;                        // original, or ADV init failed -> GPIO matrix
-        gpio_init();
+    if (s_adv) {
+        // ADV: NEVER fall back to the GPIO matrix — G8/G9/G11 are the TCA8418's I2C bus
+        // there, so scanning them as a 74HC138 matrix yields a silently dead keyboard.
+        // A failed TCA init leaves s_tca_ok=false and reads return NK_NONE (the device
+        // stays usable via web UI / injected keys) instead of pretending to work.
+        s_tca_ok = tca_init();
+        if (s_tca_ok) ESP_LOGI("kbd", "Cardputer ADV keyboard (TCA8418 @0x34)");
+        else ESP_LOGE("kbd", "ADV detected but TCA8418 init FAILED -> keyboard unavailable (no GPIO fallback on I2C pins)");
+        return;
     }
+    s_tca_ok = false;
+    gpio_init();                              // original Cardputer: 74HC138 matrix
 }
 
 // Injected keys (another input device, e.g. the external display's touch layer): a small ring drained
@@ -325,7 +332,8 @@ static nucleo_key_t read_raw(void)
         portEXIT_CRITICAL(&s_inj_mux);
         if (k.key != NK_NONE) return k;
     }
-    return s_adv ? tca_read() : gpio_read();
+    if (s_adv) return s_tca_ok ? tca_read() : (nucleo_key_t){NK_NONE, 0};  // dead TCA: injected keys only
+    return gpio_read();
 }
 
 // Non-blocking: returns a freshly pressed key, or {NK_NONE,0} if nothing new.

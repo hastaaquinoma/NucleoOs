@@ -30,7 +30,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "nvs.h"
-#include "mbedtls/sha256.h"
+#include "mbedtls/private/sha256.h"
 #include "fwsig.h"           // the image must carry a release signature (docs/release-signing.md)
 
 static const char *TAG = "nucupd";

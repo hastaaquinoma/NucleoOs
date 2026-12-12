@@ -1,7 +1,7 @@
 idf_component_register(
     SRCS "eth_frames.c" "nucleo_w5500.c" "nucleo_eth.c"
     INCLUDE_DIRS "include"
-    REQUIRES driver esp_timer esp_hw_support nucleo_board
+    REQUIRES driver esp_driver_spi esp_driver_gpio esp_timer esp_hw_support nucleo_board
 )
 
 # Bounded snprintf into fixed-size IP/MAC/path buffers on purpose; truncation is safe here.

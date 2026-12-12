@@ -4,7 +4,7 @@
     "data/anima/teacher.json": true,
     "data/anima/learned/it.jsonl": true,
     "data/anima/learned/en.vec": true,
-    "data/anima/learned/mind.it.jsonl": true,
+    "data/anima/learned/mind.it.jsonl": false,
     "data/anima/learned/knowledge.ledger.jsonl": true,
     "data/anima/learned/evo/occ.jsonl": true,
     "data/anima/learned-forge.jsonl": true,
@@ -73,6 +73,10 @@
     "data/ROMs/gb/game.gb": false,
     "data/pinball/pack/flip.wav": false,
     "wallpapers/a.jpg": false,
-    "": false
+    "": false,
+    "data/anima/learned/mind.es.jsonl": false,
+    "data/anima/learned/facets.es.jsonl": false,
+    "data/anima/akb5-es/person.bin": false,
+    "data/anima/akb5-es/medicina.bin": false
   }
 }

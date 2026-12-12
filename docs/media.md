@@ -52,7 +52,9 @@ a `wallpaper.png`, a `test-tone.mp3`, and a `test-clip.mp4`.
   applies it to the desktop and remembers the choice).
 - **Media Player** — browse `/data/Music`, play audio via `<audio>`.
 - **Video Player** — browse `/data/Videos`, play video via `<video>`.
-- **Voice Recorder** — records the built-in PDM microphone (SPM1423) on-device to a WAV
+- **Voice Recorder** — records the built-in microphone on-device to a WAV (PDM SPM1423 on the
+  original Cardputer; the ES8311 codec ADC, captured at 48 kHz and decimated to 16 kHz, on
+  the Cardputer ADV — same `nucleo_codec` HAL either way)
   file in `/data/Recordings` via I2S RX (`nucleo_recorder`, `/api/rec/{start,stop,status,stream}`).
   The ESP only writes uncompressed 16 kHz/16-bit PCM (~32 KB/s, no codec); the app then
   **encodes MP3 in the browser** (lamejs) on download — the same "device serves bytes,
@@ -64,8 +66,11 @@ a `wallpaper.png`, a `test-tone.mp3`, and a `test-clip.mp4`.
 
 ## Recording on-device (microphone)
 
-The Cardputer has a digital **PDM microphone** wired to the PDM clock (GPIO43) and data
-(GPIO46) lines. `nucleo_recorder` opens an I2S PDM RX channel and streams 16-bit PCM
+The original Cardputer has a digital **PDM microphone** (SPM1423) wired to the PDM clock
+(GPIO43) and data (GPIO46) lines; the **Cardputer ADV** instead feeds its analog MEMS mic into
+the **ES8311 codec's ADC**, captured over standard I2S at the codec's only correct native rate
+(48 kHz — it has no MCLK wire) and decimated in software to 16 kHz. Either way
+`nucleo_recorder` streams 16-bit PCM
 straight into a WAV file, patching the RIFF/data sizes when the recording stops. A cheap
 peak meter is published as `rec.level` events for the live UI. This is `service`-class work
 that costs ~tens of KB of RAM and no PSRAM — recording works standalone even with no client

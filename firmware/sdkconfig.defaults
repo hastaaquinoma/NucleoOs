@@ -2,6 +2,9 @@
 
 # Target & flash
 CONFIG_IDF_TARGET="esp32s3"
+# Libc: ESP-IDF 6.x defaults to Picolibc, which has no `_ctype_` symbol — the native-app
+# ABI (nap_exports.S) exports it by name. NewLib keeps that symbol (and 5.x behaviour).
+CONFIG_LIBC_NEWLIB=y
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 
@@ -62,7 +65,7 @@ CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
 # the chip while still guarding flash against a genuine power collapse.
 CONFIG_ESP_BROWNOUT_DET_LVL_SEL_4=y
 
-# Power management (battery 120 mAh): dynamic frequency scaling. The CPU drops to a low
+# Power management (small internal cell: 120 mAh original / 1500 mAh ADV): dynamic frequency scaling. The CPU drops to a low
 # frequency when the launcher is idle and snaps back to 240 MHz under load — real savings
 # without touching responsiveness. Configured at runtime in nucleo_power_init(). Default
 # CPU freq is set to 240 MHz so DFS can use the full range. Light sleep stays OFF: the

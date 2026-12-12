@@ -70,6 +70,11 @@ SOURCE_MAP = [
          src=_src("deploy/sd-safe/data/anima/akb5")),
     dict(dest="data/anima/anima-it-akb5.bin", kind="file", gz=False,
          src=_src("deploy/sd-safe/data/anima/anima-it-akb5.bin", "models/anima-it-akb5.bin")),
+    # Ruta A: Spanish AKB5 pack (own manifest + own shard dir; firmware selects by OS lang)
+    dict(dest="data/anima/akb5-es",            kind="tree", gz=False,
+         src=_src("deploy/sd-safe/data/anima/akb5-es")),
+    dict(dest="data/anima/anima-es-akb5.bin", kind="file", gz=False,
+         src=_src("deploy/sd-safe/data/anima/anima-es-akb5.bin", "models/anima-es-akb5.bin")),
     # IR remote presets (read-only, firmware nucleo_ir reads /system/ir/presets.bin). Built by
     # tools/ir-pack.mjs into the sd-sim tree; deploy.ps1 already shipped it, this map had missed it.
     dict(dest="system/ir",       kind="tree", gz=False, src=_src("tools/sd-sim/system/ir")),
@@ -92,6 +97,7 @@ COMPLETENESS = [
     ("encoder ANIMA",    "data/anima/anima-it-encoder.bin"),
     ("index ANIMA",      "data/anima/anima-it-index.bin"),
     ("manifest akb5",    "data/anima/anima-it-akb5.bin"),
+    ("manifest akb5 es", "data/anima/anima-es-akb5.bin"),   # Ruta A
     ("shell index.html", "www/shell/index.html"),
     ("registry apps",    "system/registry/apps.json"),
     ("app companion",    "www/shell/downloads/NucleoConnect.exe"),
@@ -99,9 +105,12 @@ COMPLETENESS = [
     # A missing clips.pcm = oversized asset not fetched -> 'node oversized-assets/rejoin.mjs'.
     ("TTS voice it (clips)", "data/tts/it/clips.pcm"),
     ("TTS voice en (clips)", "data/tts/en/clips.pcm"),
+    ("voz TTS es (clips)",   "data/tts/es/clips.pcm"),   # Ruta A (espeak pack; fetch via oversized-assets/rejoin.mjs)
+    ("voz TTS es (idx)",     "data/tts/es/index.bin"),
     ("voce TTS it (idx)",  "data/tts/it/index.bin"),
     ("dettatura Vosk it",  "apps/anima/www/vosk/models/vosk-model-small-it-0.4.tar.gz.000"),
     ("dettatura Vosk en",  "apps/anima/www/vosk/models/vosk-model-small-en-us-0.15.tar.gz.000"),
+    ("dictado Vosk es",    "apps/anima/www/vosk/models/vosk-model-small-es-0.42.tar.gz.000"),   # Ruta A
 ]
 MIN_AKB5_SHARDS = 40
 
@@ -558,6 +567,9 @@ RELEASE_REQUIRED = [
     "data/anima/anima-it-encoder.bin",
     "data/anima/anima-it-index.bin",
     "data/anima/anima-it-akb5.bin",
+    "data/anima/anima-es-encoder.bin",
+    "data/anima/anima-es-index.bin",
+    "data/anima/anima-es-akb5.bin",
     "data/anima/learned/facets.it.jsonl",
     "data/anima/learned/facets.en.jsonl",
 ]
@@ -594,12 +606,12 @@ def release_path_allowed(rel):
             name = parts[2]
             if len(parts) == 3 and (name.startswith(("anima-", "dict-", "commands"))):
                 return ""
-            if len(parts) == 4 and name == "akb5" and parts[3].endswith(".bin"):
+            if len(parts) == 4 and name in ("akb5", "akb5-es") and parts[3].endswith(".bin"):   # Ruta A: +akb5-es
                 return ""
-            if len(parts) == 4 and name == "learned" and parts[3] in ("facets.it.jsonl", "facets.en.jsonl"):
+            if len(parts) == 4 and name == "learned" and parts[3] in ("facets.it.jsonl", "facets.en.jsonl", "facets.es.jsonl", "mind.it.jsonl", "mind.en.jsonl", "mind.es.jsonl"):
                 return ""
             return "anima-state"
-        if len(parts) == 4 and parts[1] == "tts" and parts[2] in ("it", "en"):
+        if len(parts) == 4 and parts[1] == "tts" and parts[2] in ("it", "en", "es"):
             return ""
         # a game's arcade sound pack (data/<game>/pack/<cue>.wav, rendered by tools/sfx-gen): shipped
         # content, never the game's own saves/config next to it
@@ -685,6 +697,13 @@ def build_release(out, tag, log, manifest_path=None):
             wanted = set(_akb5_shards(plan[list_rel][1]))
         except Exception as e:
             errors.append(f"akb5 manifest unreadable: {e}")
+    list_rel_es = "data/anima/anima-es-akb5.bin"   # Ruta A: Spanish pack, same treatment
+    wanted_es = None
+    if list_rel_es in plan:
+        try:
+            wanted_es = set(_akb5_shards(plan[list_rel_es][1]))
+        except Exception as e:
+            errors.append(f"akb5-es manifest unreadable: {e}")
     # 3) filter
     keep = {}
     for rel, entry in sorted(plan.items()):
@@ -697,6 +716,8 @@ def build_release(out, tag, log, manifest_path=None):
             dropped["state"] += 1; continue
         if rel.startswith("data/anima/akb5/") and wanted is not None and rel.split("/")[-1] not in wanted:
             dropped["orphan"] += 1; continue
+        if rel.startswith("data/anima/akb5-es/") and wanted_es is not None and rel.split("/")[-1] not in wanted_es:
+            dropped["orphan"] += 1; continue   # Ruta A
         why = release_path_allowed(rel)
         if why:
             errors.append(f"path outside the device allow-list ({why}): {rel}")
@@ -706,6 +727,10 @@ def build_release(out, tag, log, manifest_path=None):
         for s in sorted(wanted):
             if f"data/anima/akb5/{s}" not in keep:
                 errors.append(f"akb5 shard referenced by the manifest but missing: {s}")
+    if wanted_es is not None:   # Ruta A
+        for s in sorted(wanted_es):
+            if f"data/anima/akb5-es/{s}" not in keep:
+                errors.append(f"akb5-es shard referenced by the manifest but missing: {s}")
     for rel in RELEASE_REQUIRED:
         if rel not in keep:
             errors.append(f"required file missing: {rel}")

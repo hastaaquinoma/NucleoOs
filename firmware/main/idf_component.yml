@@ -1,0 +1,5 @@
+# IDF 6.x removed the built-in `json` component (cJSON); it is now the managed
+# espressif/cjson component. Declared once here at project level so every
+# component's REQUIRES cjson resolves (see ESP-IDF 6.0 migration guide).
+dependencies:
+  espressif/cjson: "^1.7.19"

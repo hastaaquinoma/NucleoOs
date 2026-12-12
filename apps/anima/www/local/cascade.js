@@ -227,6 +227,14 @@ const LIVE_T = {
   de: { space: 'Deine SD-Karte hat {free} GB frei von {total} GB.', nosd: 'Die SD-Karte ist nicht eingebunden.', battery: 'Akku bei {pct} % ({v} V).', nobat: 'Dieses Gerät meldet keinen Akkustand.', ram: 'Freier RAM: {kb} KB (größter Block {blk} KB).', uptime: 'Das Gerät läuft seit {d}.', version: 'NucleoOS {v}.', net: 'Verbunden mit dem WLAN „{ssid}“, Adresse {ip}.', ap: 'Das Gerät ist im Access-Point-Modus ({ip}).', nonet: 'Das Gerät ist mit keinem Netz verbunden.', time: 'Es ist {t}.', date: 'Heute ist {d}.', year: 'Wir haben {y}.', h: 'Std.', m: 'Min.' },
 };
 const LOCALE = { it: 'it-IT', en: 'en-GB', es: 'es-ES', fr: 'fr-FR', de: 'de-DE' };
+// Meteorological season names [winter, spring, summer, autumn] per language (Ruta A: season was
+// detected but unanswerable; it is computable from the device clock, so answer it exactly).
+const SEASON_NAMES = {
+  it: ['inverno', 'primavera', 'estate', 'autunno'], en: ['winter', 'spring', 'summer', 'autumn'],
+  es: ['invierno', 'primavera', 'verano', 'otoño'], fr: ['hiver', 'printemps', 'été', 'automne'],
+  de: ['Winter', 'Frühling', 'Sommer', 'Herbst'],
+};
+for (const _l of Object.keys(LIVE_T)) LIVE_T[_l].season = { it: 'Siamo in {s}.', en: "It's {s}.", es: 'Estamos en {s}.', fr: 'Nous sommes en {s}.', de: 'Wir haben {s}.' }[_l];
 export function liveFromStatus(kind, st, lang = 'it', now = new Date()) {
   if (!st || typeof st !== 'object') return null;
   const T = LIVE_T[lang] || LIVE_T.en, loc = LOCALE[lang] || 'en-GB';
@@ -250,7 +258,9 @@ export function liveFromStatus(kind, st, lang = 'it', now = new Date()) {
     case 'time': return fill(T.time, { t: clock.toLocaleTimeString(loc, { hour: '2-digit', minute: '2-digit' }) });
     case 'date': return fill(T.date, { d: clock.toLocaleDateString(loc, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }) });
     case 'year': return fill(T.year, { y: clock.getFullYear() });
-    default: return null;                          // agenda, season: not in the status — hand it on
+    case 'season': { const si = Math.floor(((clock.getMonth() + 1) % 12) / 3);   // meteorological seasons (N hemisphere)
+      return fill(T.season, { s: SEASON_NAMES[lang]?.[si] || SEASON_NAMES.en[si] }); }
+    default: return null;                          // agenda: not in the status — hand it on
   }
 }
 
@@ -400,17 +410,20 @@ export function settingReply(tool, deviceReply, lang = 'it') {
 //   'recall'  - asking any of it back: "come mi chiamo", "qual è il mio …", "what's my …", "cosa sai di me".
 // Mirrors the leads in the engine (nucleo_anima.c tool_teach, nucleo_anima_profile.c SET/RECALL); a lexical
 // router, not the parser — the device decides what is actually stored.
-const TEACH_LEAD = /(?:^|\s)(?:ricorda|ricordati|ricordare|impara|imparare|memorizza|tieni a mente|annota|segnati|sappi|remember|teach anima|teach you|teach|learn|note|keep in mind) che\s|(?:^|\s)(?:remember|teach anima|teach you|teach|learn|note|keep in mind) that\s/;
-const TEACH_COPULA = /\s(?:e|sono|significa|vuol dire|is|are|means)\s/;   // "e" is the folded "è"
-const POSSESSIVE = /(?:^|\s)(?:il mio|la mia|i miei|le mie|mio|mia|my)\s/;
+const TEACH_LEAD = /(?:^|\s)(?:ricorda|ricordati|ricordare|impara|imparare|memorizza|tieni a mente|annota|segnati|sappi|remember|teach anima|teach you|teach|learn|note|keep in mind) che\s|(?:^|\s)(?:remember|teach anima|teach you|teach|learn|note|keep in mind) that\s|(?:^|\s)(?:recuerda|recuerdate|aprende|memoriza|ten en cuenta|anota|apuntate|ten presente) que\s/;
+const TEACH_COPULA = /\s(?:e|sono|significa|vuol dire|is|are|means|es|son)\s/;   // +ES copulas (Ruta A)   // "e" is the folded "è"
+const POSSESSIVE = /(?:^|\s)(?:il mio|la mia|i miei|le mie|mio|mia|my|mi|mis|nuestro|nuestra)\s/;
 const PROFILE_SET = new RegExp('(?:^|\\s)(?:' + [
   'mi chiamo', 'il mio nome e', 'puoi chiamarmi', 'chiamami', 'my name is', 'you can call me', 'call me', "i'm called", 'i am called',
   'abito a', 'abito in', 'vivo a', 'vivo in', 'i live in', 'i live at',
   'di lavoro faccio', 'il mio lavoro e', 'lavoro come', 'di mestiere faccio', 'my job is', 'i work as',
   'la mia e-?mail e', 'la mia mail e', 'my e-?mail(?: address)? is',
   'il mio compleanno e', 'sono nat[oa] il', 'my birthday is', 'i was born on',
+  'me llamo', 'mi nombre es', 'puedes llamarme', 'llamame', 'vivo en', 'habito en',
+  'mi trabajo es', 'trabajo como', 'me dedico a', 'mi correo es', 'mi email es',
+  'mi cumpleanos es', 'naci el',
 ].join('|') + ')\\s');
-const PROFILE_AGE = /(?:^|\s)(?:ho \d{1,3} anni|i am \d{1,3}(?: years? old)?|i'm \d{1,3}(?: years? old)?|my age is \d{1,3})(?:\s|$)/;
+const PROFILE_AGE = /(?:^|\s)(?:ho \d{1,3} anni|i am \d{1,3}(?: years? old)?|i'm \d{1,3}(?: years? old)?|my age is \d{1,3}|tengo \d{1,3} anos)(?:\s|$)/;
 const MEM_RECALL = new RegExp('(?:^|\\s)(?:' + [
   'come mi chiamo', 'cosa sai di me', 'che cosa sai di me', 'che sai di me', 'cosa sai su di me', 'il mio profilo',
   'quanti anni ho', 'che eta ho', 'dove abito', 'dove vivo', 'in che citta vivo', 'in quale citta abito',
@@ -420,6 +433,9 @@ const MEM_RECALL = new RegExp('(?:^|\\s)(?:' + [
   "what(?:'s| is) my", 'what are my', 'what do you know about me', 'tell me about (?:myself|me)', 'my profile',
   'what am i called', 'do you (?:know|remember) my', 'how old am i', 'where do i live', 'what city do i live in',
   'what do i do for (?:work|a living)', "when(?:'s| is) my birthday",
+  'como me llamo', 'que sabes de mi', 'que sabes sobre mi', 'mi perfil', 'cuantos anos tengo', 'que edad tengo',
+  'donde vivo', 'donde habito', 'en que ciudad vivo', 'cual es mi trabajo', 'a que me dedico',
+  'cuando es mi cumpleanos', 'cuando naci', 'cual es mi nombre', 'cual es mi', 'recuerdas mi nombre',
 ].join('|') + ')(?:\\s|$)');
 export function memoryHint(q) {
   const t = fold(q).replace(/[?!.,;:¿¡]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -431,7 +447,7 @@ export function memoryHint(q) {
     // (a conjunction as often as a verb) binds only after a possessive subject.
     const accented = /\s[èé]\s/.test(' ' + String(q).toLowerCase().replace(/\s+/g, ' ') + ' ');
     // A lead with no copula is a reminder ("ricordami di comprare il latte"), not a fact: not ours.
-    if (accented || /\s(?:sono|significa|vuol dire|is|are|means)\s/.test(rest) || (POSSESSIVE.test(rest) && TEACH_COPULA.test(rest))) return 'teach';
+    if (accented || /\s(?:sono|significa|vuol dire|is|are|means|es|son)\s/.test(rest) || (POSSESSIVE.test(rest) && TEACH_COPULA.test(rest))) return 'teach';
   }
   if (MEM_RECALL.test(t)) return 'recall';
   if (!HOWTO.test(t) && (PROFILE_SET.test(t + ' ') || PROFILE_AGE.test(t))) return 'profile';

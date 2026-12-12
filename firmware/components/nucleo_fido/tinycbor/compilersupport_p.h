@@ -179,15 +179,21 @@
 #ifndef unlikely
 #  define unlikely(x)   __builtin_expect(!!(x), 0)
 #endif
-#  define unreachable() __builtin_unreachable()
+#  ifndef unreachable
+#    define unreachable() __builtin_unreachable()
+#  endif
 #elif defined(_MSC_VER)
 #  define likely(x)     (x)
 #  define unlikely(x)   (x)
-#  define unreachable() __assume(0)
+#  ifndef unreachable
+#    define unreachable() __assume(0)
+#  endif
 #else
 #  define likely(x)     (x)
 #  define unlikely(x)   (x)
-#  define unreachable() do {} while (0)
+#  ifndef unreachable
+#    define unreachable() do {} while (0)
+#  endif
 #endif
 
 static inline bool add_check_overflow(size_t v1, size_t v2, size_t *r)

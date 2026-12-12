@@ -1,0 +1,145 @@
+# Targeted lexicon for ANIMA's real spoken output (Spanish, Ruta A). Covers short/useful replies:
+# greetings, time, battery, status, "opening X", identity, confirmations. Numbers come from the
+# mandatory pack. One phrase/word per line (slug = firmware fold). Grows with the ES corpus.
+hola
+buenos días
+buenas tardes
+buenas noches
+gracias
+muchas gracias
+de nada
+hasta pronto
+adiós
+hasta luego
+nos vemos
+bienvenido
+bienvenida
+Soy ANIMA, el asistente offline de NucleoOS
+Funciono sin internet, en el dispositivo
+No lo sé
+Todavía no sé
+Entendido
+lo recordaré
+Claro
+Por supuesto
+Son las
+Es la una
+en punto
+y cuarto
+y media
+medianoche
+mediodía
+qué hora es
+qué día es hoy
+batería
+espacio libre
+tarjeta SD
+abre
+abro
+cierra
+muestra
+dime
+recuerda
+recuérdalo
+el
+la
+los
+las
+un
+una
+de
+en
+y
+a
+que
+es
+son
+está
+con
+por
+para
+su
+al
+lo
+como
+más
+pero
+ya
+este
+sí
+porque
+esta
+entre
+cuando
+muy
+sin
+sobre
+también
+me
+hasta
+hay
+donde
+quien
+desde
+todo
+nos
+durante
+todos
+ni
+contra
+otros
+ese
+eso
+ante
+ellos
+esto
+mí
+antes
+algunos
+qué
+unos
+yo
+otro
+otras
+otra
+él
+tanto
+esa
+estos
+mucho
+quienes
+nada
+muchos
+cual
+poco
+ella
+estar
+estas
+algunas
+algo
+nosotros
+mi
+mis
+encendido
+encendida
+hoy
+mañana
+ayer
+ahora
+después
+siempre
+nunca
+bien
+mal
+favor
+dispositivo
+pantalla
+volumen
+brillo
+silencia
+ajustes
+aplicación
+archivo
+nota
+foto
+música

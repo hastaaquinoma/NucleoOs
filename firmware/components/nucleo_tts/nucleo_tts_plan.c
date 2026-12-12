@@ -142,7 +142,7 @@ static int lex_units(const char *a, unit_t *u, int max)
 }
 
 // ---- token emission --------------------------------------------------------------------------
-typedef struct { tts_token_t *out; int max; int n; bool en; } sink_t;
+typedef struct { tts_token_t *out; int max; int n; bool en; bool es; } sink_t;   // Ruta A: es = Spanish number grammar
 
 static void push_clip(sink_t *s, const char *slug, bool fb)
 {
@@ -212,21 +212,55 @@ static void emit_int_en(sink_t *s, long v)
     emit_big_digits(s, v);
 }
 
+// Integer -> SPANISH cardinal (Ruta A). 0..29 atomic words; 30..99 = tens + "y" + unit;
+// 100 = "cien", 101..199 = "ciento" + rest, 200..999 = hundreds words + rest;
+// thousands = "<thousands> mil" + rest. Clip slugs are the unaccented words (the ES pack
+// generation keys its index the same way IT/EN do).
+static const char *const ES_NUM29[] = {
+    "cero","uno","dos","tres","cuatro","cinco","seis","siete","ocho","nueve","diez",
+    "once","doce","trece","catorce","quince","dieciseis","diecisiete","dieciocho","diecinueve",
+    "veinte","veintiuno","veintidos","veintitres","veinticuatro","veinticinco","veintiseis",
+    "veintisiete","veintiocho","veintinueve",
+};
+static const char *const ES_TENS[] = { "", "", "", "treinta", "cuarenta", "cincuenta", "sesenta", "setenta", "ochenta", "noventa" };
+static const char *const ES_HUND[] = { "", "ciento", "doscientos", "trescientos", "cuatrocientos",
+                                       "quinientos", "seiscientos", "setecientos", "ochocientos", "novecientos" };
+static void emit_int_es(sink_t *s, long v)
+{
+    if (v < 0) v = -v;
+    if (v < 30)  { push_clip(s, ES_NUM29[v], false); return; }
+    if (v < 100) { int d = (int)(v / 10), r = (int)(v % 10);
+                   push_clip(s, ES_TENS[d], false);
+                   if (r) { push_clip(s, "y", false); push_clip(s, ES_NUM29[r], false); }
+                   return; }
+    if (v < 1000) { int h = (int)(v / 100), r = (int)(v % 100);
+                    push_clip(s, h == 1 && r == 0 ? "cien" : ES_HUND[h], false);
+                    if (r) emit_int_es(s, r);
+                    return; }
+    if (v < 1000000) { int th = (int)(v / 1000), r = (int)(v % 1000);
+                       if (th == 1) push_clip(s, "mil", false);
+                       else { emit_int_es(s, th); push_clip(s, "mil", false); }
+                       if (r) emit_int_es(s, r);
+                       return; }
+    emit_big_digits(s, v);
+}
+
 // NUMBER unit ("-?digits(,digits)?") -> clip. Sign -> "meno"/"minus"; decimal -> "virgola"/"point"
 // + digits. The language (s->en) picks the cardinals and connectors.
 static void emit_number(sink_t *s, const char *str)
 {
     const char *p = str;
-    if (*p == '-') { push_clip(s, s->en ? "minus" : "meno", false); p++; }
+    if (*p == '-') { push_clip(s, s->es ? "menos" : s->en ? "minus" : "meno", false); p++; }
     long ip = 0; int ndig = 0;
     while (*p && *p != ',' && ndig < 12) { if (*p >= '0' && *p <= '9') { ip = ip * 10 + (*p - '0'); ndig++; } p++; }
     if (ndig > 6) {                                  // too large for the value: digit-by-digit
         const char *q = str; if (*q == '-') q++;
         for (; *q && *q != ','; q++) if (*q >= '0' && *q <= '9') push_num(s, *q - '0', true);
-    } else if (s->en) emit_int_en(s, ip);
+    } else if (s->es) emit_int_es(s, ip);
+    else if (s->en) emit_int_en(s, ip);
     else              emit_int_it(s, ip);
     if (*p == ',') {                                 // decimal part: "virgola"/"point" then digits
-        push_clip(s, s->en ? "point" : "virgola", false);
+        push_clip(s, s->es ? "coma" : s->en ? "point" : "virgola", false);
         for (p++; *p; p++) if (*p >= '0' && *p <= '9') push_num(s, *p - '0', false);
     }
 }
@@ -371,6 +405,18 @@ void nucleo_tts_speak_time(char *out, int n, int h, int m, const char *lang)
         }
         return;
     }
+    if (lang && lang[0] == 'e' && lang[1] == 's') {   // ES (Ruta A; digits are planned by emit_int_es downstream)
+        if (m == 0) {
+            if      (h == 0)  snprintf(out, n, "Es medianoche");
+            else if (h == 12) snprintf(out, n, "Es mediodía");
+            else if (h == 1)  snprintf(out, n, "Es la una en punto");
+            else              snprintf(out, n, "Son las %d en punto", h);
+        } else if (h == 1)  snprintf(out, n, "Es la una y %d", m);
+        else if (m == 15)   snprintf(out, n, "Son las %d y cuarto", h);
+        else if (m == 30)   snprintf(out, n, "Son las %d y media", h);
+        else                snprintf(out, n, "Son las %d y %d", h, m);
+        return;
+    }
 
     // Italian (24h). Name of the hour: 0 -> mezzanotte, 12 -> mezzogiorno, otherwise "Sono le N".
     #define HOURNAME(buf, hh) do {                                            \
@@ -409,10 +455,11 @@ void nucleo_tts_mathspeak(const char *in, char *out, int n, const char *lang)
     out[0] = 0;
     if (!in) return;
     bool en = lang && lang[0] == 'e' && lang[1] == 'n';
-    const char *EQ = en ? " equals "          : " uguale a ";
-    const char *PC = en ? " percent "         : " per cento ";
-    const char *PW = en ? " to the power of "  : " elevato ";
-    const char *PL = en ? " plus "             : " piu ";   // '+' in sums/perimeters ("3+4+5", "5 + 3")
+    bool es = lang && lang[0] == 'e' && lang[1] == 's';   // Ruta A
+    const char *EQ = es ? " igual a " : en ? " equals "          : " uguale a ";
+    const char *PC = es ? " por ciento " : en ? " percent "         : " per cento ";
+    const char *PW = es ? " elevado a " : en ? " to the power of "  : " elevato ";
+    const char *PL = es ? " mas " : en ? " plus "             : " piu ";   // '+' in sums/perimeters ("3+4+5", "5 + 3")
     int o = 0;
     for (int i = 0; in[i] && o < n - 1; i++) {
         const char *rep = (in[i] == '=') ? EQ : (in[i] == '%') ? PC :
@@ -566,6 +613,7 @@ int nucleo_tts_plan(const char *text, const char *lang,
 {
     if (!text || !out || max <= 0) return 0;
     bool en = lang && lang[0] == 'e' && lang[1] == 'n';   // "en" -> English, otherwise Italian
+    bool es = lang && lang[0] == 'e' && lang[1] == 's';   // Ruta A: Spanish number grammar (pack /data/tts/es/ may still be pending)
 
     char norm[1024];
     normalize_keepcase(text, norm, sizeof(norm));   // case preserved: the lexer flags acronyms (allcaps)
@@ -573,7 +621,7 @@ int nucleo_tts_plan(const char *text, const char *lang,
     unit_t u[MAX_UNITS];
     int nu = lex_units(norm, u, MAX_UNITS);
 
-    sink_t s = { out, max, 0, en };
+    sink_t s = { out, max, 0, en, es };
     for (int i = 0; i < nu && s.n < max; ) {
         if (u[i].kind == U_PAUSE) { push_pause(&s, u[i].ms); i++; continue; }
         if (u[i].kind == U_NUMBER) { emit_number(&s, u[i].s); i++; continue; }

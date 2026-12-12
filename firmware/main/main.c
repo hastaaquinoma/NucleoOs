@@ -537,7 +537,7 @@ void app_main(void)
         HMEM("sdcontent-pre");
         bool ok = nucleo_sdcontent_run();             // progress screen; writes content.json on success
         // The verdict screen: success restarts by itself after a few seconds; a failure stays up long enough
-        // to be read (2 min), then the device restarts anyway rather than idle on its 120 mAh battery.
+        // to be read (2 min), then the device restarts anyway rather than idle on its small battery.
         nucleo_ui_install_t v; sdc_view(nucleo_sdcontent_state(), &v);
         nucleo_ui_install_result(&v, ok ? 6 : 120);
         esp_restart();   // success -> full OS loads the fresh SD; failure -> arm cleared, a normal boot follows
