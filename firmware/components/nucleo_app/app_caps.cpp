@@ -223,15 +223,31 @@ static void lora_apply_save(void)
     }
     nucleo_app_request_draw();
 }
+static void lora_cfg_from_prefs(nucleo_lora_cfg_t *out)
+{
+    nucleo_lora_cfg_defaults(out);
+    bool g = true; float f; int pw, sf, bw, cr, sy, pre;
+    nucleo_prefs_load_cap(&g, &f, &pw, &sf, &bw, &cr, &sy, &pre);
+    out->freq_mhz = f; out->power_dbm = pw; out->sf = sf;
+    out->bw_khz = bw; out->cr = cr; out->sync_word = sy; out->preamble = pre;
+}
+
 static void view_lora_page(int y0)
 {
     d.setTextSize(1);
     if (!nucleo_lora_present()) {
         d.setTextColor(C_YELLOW, BG); d.setCursor(8, y0 + 2);
-        d.print(TR5("SX1262 no detectado - Cap LoRa-1262 montada?",
+        d.print(TR5("SX1262 non rilevato - Cap LoRa-1262 montata?",
                     "SX1262 not detected - is the Cap LoRa-1262 fitted?",
                     "SX1262 no detectado: monta la Cap LoRa-1262",
                     "SX1262 non detecte", "SX1262 nicht erkannt"));
+        if (s_info.pi4ioe_ack) {
+            d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 14);
+            d.print(TR5("(PI4IOE presente: reinizializzazione in corso...)",
+                        "(PI4IOE present: retrying init...)",
+                        "(PI4IOE presente: reintentando init...)",
+                        "(PI4IOE present: reinit...)", "(PI4IOE vorhanden: Reinit...)"));
+        }
         return;
     }
     char b[72];
@@ -522,6 +538,33 @@ static uint32_t page_key(void)
 static bool poll(void)
 {
     if (!app_ui_frame_due(&s_last_poll_us, 5)) return false;
+    // Self-heal: if the LoRa-1262 cap is evidenced (PI4IOE ACK) but a driver failed
+    // to come up at boot (or the cap was swapped warm), retry init here, throttled.
+    if (s_info.pi4ioe_ack && (s_page == CP_LORA || s_page == CP_GNSS)) {
+        static int64_t s_heal_try_us;
+        int64_t now = esp_timer_get_time();
+        if (now - s_heal_try_us > 3000000) {
+            s_heal_try_us = now;
+            bool healed = false;
+            if (s_page == CP_LORA && !nucleo_lora_present()) {
+                nucleo_lora_cfg_t lc;
+                lora_cfg_from_prefs(&lc);
+                if (nucleo_lora_init(&lc, nucleo_kbd_i2c_bus()) == ESP_OK) {
+                    nucleo_lora_cfg_get(&s_lora_edit);
+                    healed = true;
+                }
+            }
+            if (s_page == CP_GNSS) {
+                nucleo_gps_state_t gs;
+                if (!nucleo_gps_get(&gs) && nucleo_gps_init() == ESP_OK) healed = true;
+            }
+            if (healed) {
+                nucleo_cap_detect(nucleo_kbd_i2c_bus(), &s_info);   // refresh evidence rows
+                nucleo_app_request_draw();
+                return true;
+            }
+        }
+    }
     if (s_page == CP_NFC && s_info.kind == CAP_KIND_CC1101_NFC && s_info.nfc_ok && s_nfc_auto && nucleo_nfc_field_on()) {
         int64_t now = esp_timer_get_time();
         if (now - s_last_scan_us > 2000000) {
