@@ -242,7 +242,8 @@ bool nucleo_prefs_load_display_int(const char *key, int *v)
     return ok;
 }
 
-bool nucleo_prefs_load_cap(bool *gps_enabled, float *lora_freq_mhz, int *lora_power_dbm, int *lora_sf)
+bool nucleo_prefs_load_cap(bool *gps_enabled, float *lora_freq_mhz, int *lora_power_dbm, int *lora_sf,
+                           int *lora_bw_khz, int *lora_cr, int *lora_sync_word)
 {
     cJSON *root = settings_load();
     if (!root) return false;
@@ -258,7 +259,59 @@ bool nucleo_prefs_load_cap(bool *gps_enabled, float *lora_freq_mhz, int *lora_po
         if (lora_power_dbm && cJSON_IsNumber(p)) *lora_power_dbm = (int)p->valuedouble;
         cJSON *s = cJSON_GetObjectItem(cap, "lora_sf");
         if (lora_sf && cJSON_IsNumber(s)) *lora_sf = (int)s->valuedouble;
+        cJSON *bw = cJSON_GetObjectItem(cap, "lora_bw_khz");
+        if (lora_bw_khz && cJSON_IsNumber(bw) && (bw->valuedouble == 125 || bw->valuedouble == 250 || bw->valuedouble == 500))
+            *lora_bw_khz = (int)bw->valuedouble;
+        cJSON *cr = cJSON_GetObjectItem(cap, "lora_cr");
+        if (lora_cr && cJSON_IsNumber(cr) && cr->valuedouble >= 5 && cr->valuedouble <= 8)
+            *lora_cr = (int)cr->valuedouble;
+        cJSON *sy = cJSON_GetObjectItem(cap, "lora_sync_word");
+        if (lora_sync_word && cJSON_IsNumber(sy) && sy->valuedouble >= 0 && sy->valuedouble <= 255)
+            *lora_sync_word = (int)sy->valuedouble;
     }
     cJSON_Delete(root);
+    return ok;
+}
+
+// Write one "cap.<key>" (takes ownership of `val`), same read-modify-write guard as display.
+static bool save_cap_item(const char *key, cJSON *val)
+{
+    cJSON *root = settings_load();
+    if (!root) {
+        if (settings_file_size() > 0) { ESP_LOGW(TAG, "settings.json unparseable - cap.%s not saved", key); cJSON_Delete(val); return false; }
+        root = cJSON_CreateObject();
+    }
+    cJSON *cap = cJSON_GetObjectItem(root, "cap");
+    if (!cJSON_IsObject(cap)) { cJSON_DeleteItemFromObject(root, "cap"); cap = cJSON_AddObjectToObject(root, "cap"); }
+    if (!cap || !val) { cJSON_Delete(val); cJSON_Delete(root); return false; }
+    cJSON_DeleteItemFromObject(cap, key);
+    cJSON_AddItemToObject(cap, key, val);
+    char *out = cJSON_Print(root);
+    cJSON_Delete(root);
+    if (!out) return false;
+    char tmp[160]; snprintf(tmp, sizeof tmp, "%s.tmp", SETTINGS_JSON);
+    bool ok = false;
+    FILE *w = fopen(tmp, "wb");
+    if (w) {
+        ok = fwrite(out, 1, strlen(out), w) == strlen(out);
+        fclose(w);
+        if (ok) { remove(SETTINGS_JSON); ok = rename(tmp, SETTINGS_JSON) == 0; }
+    }
+    cJSON_free(out);
+    ESP_LOGI(TAG, "cap.%s %s", key, ok ? "saved" : "NOT saved");
+    return ok;
+}
+
+bool nucleo_prefs_save_cap(bool gps_enabled, float lora_freq_mhz, int lora_power_dbm, int lora_sf,
+                           int lora_bw_khz, int lora_cr, int lora_sync_word)
+{
+    bool ok = true;
+    ok = save_cap_item("gps_enabled", cJSON_CreateBool(gps_enabled)) && ok;
+    ok = save_cap_item("lora_freq_mhz", cJSON_CreateNumber(lora_freq_mhz)) && ok;
+    ok = save_cap_item("lora_power_dbm", cJSON_CreateNumber(lora_power_dbm)) && ok;
+    ok = save_cap_item("lora_sf", cJSON_CreateNumber(lora_sf)) && ok;
+    ok = save_cap_item("lora_bw_khz", cJSON_CreateNumber(lora_bw_khz)) && ok;
+    ok = save_cap_item("lora_cr", cJSON_CreateNumber(lora_cr)) && ok;
+    ok = save_cap_item("lora_sync_word", cJSON_CreateNumber(lora_sync_word)) && ok;
     return ok;
 }

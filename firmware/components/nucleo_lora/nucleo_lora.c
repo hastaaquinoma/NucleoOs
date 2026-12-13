@@ -2,6 +2,8 @@
 // See include/nucleo_lora.h for the wiring. Command set per Semtech SX1261/2 DS
 // (opcodes cross-checked against RadioLib's SX126x tables).
 #include "nucleo_lora.h"
+#include "nucleo_prefs.h"   // persist cap.* on POST /api/lora/config
+#include "cJSON.h"
 #include "nucleo_board.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -14,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdlib.h>
 
 static const char *TAG = "nucleo_lora";
 
@@ -187,19 +190,68 @@ static uint8_t bw_code(int khz)
     return khz >= 500 ? 0x06 : khz >= 250 ? 0x05 : khz >= 62 ? 0x04 : 0x03;
 }
 
+static void cfg_sanitize(nucleo_lora_cfg_t *c)
+{
+    if (c->sf < 7) c->sf = 7;
+    if (c->sf > 12) c->sf = 12;
+    if (c->bw_khz != 125 && c->bw_khz != 250 && c->bw_khz != 500) c->bw_khz = 125;
+    if (c->cr < 5) c->cr = 5;
+    if (c->cr > 8) c->cr = 8;
+    if (c->power_dbm < -9) c->power_dbm = -9;
+    if (c->power_dbm > 22) c->power_dbm = 22;
+    if (c->sync_word < 0 || c->sync_word > 255) c->sync_word = 0x34;
+    if (c->preamble < 4) c->preamble = 4;
+    if (c->preamble > 60) c->preamble = 60;
+    if (c->freq_mhz < 860.0f || c->freq_mhz > 930.0f) c->freq_mhz = 915.0f;
+}
+
+// Program the radio from *c (chip in standby, packet type already LoRa):
+// image calibration for the band, RF freq, PA/TX params, modulation, sync word,
+// buffer bases and packet params. Shared by init and live reconfigure.
+static void apply_radio_cfg(const nucleo_lora_cfg_t *c)
+{
+    uint32_t fmhz = (uint32_t)c->freq_mhz;
+    uint8_t cal[2] = { 0, 0 };
+    if (fmhz >= 902 && fmhz <= 928) { cal[0] = 0xE1; cal[1] = 0xE9; }
+    else if (fmhz >= 863 && fmhz <= 870) { cal[0] = 0xD7; cal[1] = 0xDB; }
+    else if (fmhz >= 779 && fmhz <= 787) { cal[0] = 0xC1; cal[1] = 0xC5; }
+    else if (fmhz >= 470 && fmhz <= 510) { cal[0] = 0x75; cal[1] = 0x81; }
+    else if (fmhz >= 430 && fmhz <= 440) { cal[0] = 0x6B; cal[1] = 0x6F; }
+    if (cal[0]) cmd((uint8_t[]){ CMD_CALIBRATE_IMAGE, cal[0], cal[1] }, 3);
+    wait_busy(500);
+
+    uint32_t f_hz = (uint32_t)(c->freq_mhz * 1000000.0f + 0.5f);
+    uint32_t freg = (uint32_t)(((uint64_t)f_hz * (1ULL << 25)) / 32000000ULL);
+    cmd((uint8_t[]){ CMD_SET_RF_FREQ, (uint8_t)(freg >> 24), (uint8_t)(freg >> 16),
+                     (uint8_t)(freg >> 8), (uint8_t)freg }, 5);
+
+    // PA config (SX1262: duty 0x04, hpMax 0x07, deviceSel 0, paLut 0x01) + TX params (ramp 200us)
+    cmd((uint8_t[]){ CMD_SET_PA_CONFIG, 0x04, 0x07, 0x00, 0x01 }, 5);
+    cmd((uint8_t[]){ CMD_SET_TX_PARAMS, (uint8_t)c->power_dbm, 0x04 }, 3);
+
+    // modulation: SF, BW, CR(1=4/5), LDRO (symbol >16ms: SF>=11 at BW125)
+    int ldro = (c->sf >= 11 && c->bw_khz <= 125) || (c->sf >= 12 && c->bw_khz <= 250);
+    cmd((uint8_t[]){ CMD_SET_MODULATION, (uint8_t)c->sf, bw_code(c->bw_khz),
+                     (uint8_t)(c->cr - 4), (uint8_t)(ldro ? 1 : 0) }, 5);
+
+    // sync word (public 0x34 -> regs 0x34/0x44; private 0x12 -> 0x14/0x24)
+    uint8_t sw[2] = { (uint8_t)c->sync_word, (uint8_t)(c->sync_word + 0x10) };
+    reg_write(0x0740, sw, 2);
+
+    // buffer bases TX=0 RX=128
+    cmd((uint8_t[]){ CMD_SET_BUFFER_BASE, 0x00, 0x80 }, 3);
+
+    // packet params: preamble, explicit header, payload 0 (per-packet), CRC on, standard IQ
+    cmd((uint8_t[]){ CMD_SET_PACKET_PARAMS, 0, (uint8_t)c->preamble, 0x00, 0x00, 0x01, 0x00 }, 7);
+}
+
 esp_err_t nucleo_lora_init(const nucleo_lora_cfg_t *cfg, void *i2c_bus)
 {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
     if (s_ready) return ESP_OK;
     nucleo_lora_cfg_defaults(&s_cfg);
     if (cfg) s_cfg = *cfg;
-    if (s_cfg.sf < 7) s_cfg.sf = 7;
-    if (s_cfg.sf > 12) s_cfg.sf = 12;
-    if (s_cfg.cr < 5) s_cfg.cr = 5;
-    if (s_cfg.cr > 8) s_cfg.cr = 8;
-    if (s_cfg.power_dbm < -9) s_cfg.power_dbm = -9;
-    if (s_cfg.power_dbm > 22) s_cfg.power_dbm = 22;
-    if (s_cfg.freq_mhz < 860.0f || s_cfg.freq_mhz > 930.0f) s_cfg.freq_mhz = 915.0f;
+    cfg_sanitize(&s_cfg);
 
     gpio_config_t io = { .pin_bit_mask = (1ULL << PIN_RST), .mode = GPIO_MODE_OUTPUT,
                          .pull_up_en = 0, .pull_down_en = 0, .intr_type = GPIO_INTR_DISABLE };
@@ -240,46 +292,13 @@ esp_err_t nucleo_lora_init(const nucleo_lora_cfg_t *cfg, void *i2c_bus)
     cmd((uint8_t[]){ CMD_SET_DIO2_RFSW, 0x01 }, 2);
     // packet type LoRa + image calibration for the band
     cmd((uint8_t[]){ CMD_SET_PACKET_TYPE, 0x01 }, 2);
-    uint32_t fmhz = (uint32_t)s_cfg.freq_mhz;
-    uint8_t cal[2] = { 0, 0 };
-    if (fmhz >= 902 && fmhz <= 928) { cal[0] = 0xE1; cal[1] = 0xE9; }
-    else if (fmhz >= 863 && fmhz <= 870) { cal[0] = 0xD7; cal[1] = 0xDB; }
-    else if (fmhz >= 779 && fmhz <= 787) { cal[0] = 0xC1; cal[1] = 0xC5; }
-    else if (fmhz >= 470 && fmhz <= 510) { cal[0] = 0x75; cal[1] = 0x81; }
-    else if (fmhz >= 430 && fmhz <= 440) { cal[0] = 0x6B; cal[1] = 0x6F; }
-    if (cal[0]) cmd((uint8_t[]){ CMD_CALIBRATE_IMAGE, cal[0], cal[1] }, 3);
-    wait_busy(500);
-
-    // RF frequency: reg = f_hz * 2^25 / 32 MHz
-    uint32_t f_hz = (uint32_t)(s_cfg.freq_mhz * 1000000.0f + 0.5f);
-    uint32_t freg = (uint32_t)(((uint64_t)f_hz * (1ULL << 25)) / 32000000ULL);
-    cmd((uint8_t[]){ CMD_SET_RF_FREQ, (uint8_t)(freg >> 24), (uint8_t)(freg >> 16),
-                     (uint8_t)(freg >> 8), (uint8_t)freg }, 5);
-
-    // PA config (SX1262: duty 0x04, hpMax 0x07, deviceSel 0, paLut 0x01) + TX params (ramp 200us)
-    cmd((uint8_t[]){ CMD_SET_PA_CONFIG, 0x04, 0x07, 0x00, 0x01 }, 5);
-    cmd((uint8_t[]){ CMD_SET_TX_PARAMS, (uint8_t)s_cfg.power_dbm, 0x04 }, 3);
-
-    // modulation: SF, BW, CR(1=4/5), LDRO (symbol >16ms: SF>=11 at BW125)
-    int ldro = (s_cfg.sf >= 11 && s_cfg.bw_khz <= 125) || (s_cfg.sf >= 12 && s_cfg.bw_khz <= 250);
-    cmd((uint8_t[]){ CMD_SET_MODULATION, (uint8_t)s_cfg.sf, bw_code(s_cfg.bw_khz),
-                     (uint8_t)(s_cfg.cr - 4), (uint8_t)(ldro ? 1 : 0) }, 5);
-
-    // sync word (public 0x34 -> regs 0x34/0x44; private 0x12 -> 0x14/0x24)
-    uint8_t sw[2] = { (uint8_t)s_cfg.sync_word, (uint8_t)(s_cfg.sync_word + 0x10) };
-    reg_write(0x0740, sw, 2);
-
-    // buffer bases TX=0 RX=128
-    cmd((uint8_t[]){ CMD_SET_BUFFER_BASE, 0x00, 0x80 }, 3);
+    apply_radio_cfg(&s_cfg);
 
     // DIO1 carries TxDone/RxDone/Timeout (+ preamble/sync/header for the app counters)
     uint16_t m = IRQ_ALL;
     cmd((uint8_t[]){ CMD_SET_DIO_IRQ, (uint8_t)(m >> 8), (uint8_t)m,
                      (uint8_t)(m >> 8), (uint8_t)m, 0, 0, 0, 0 }, 9);
     cmd((uint8_t[]){ CMD_CLEAR_IRQ, 0xFF, 0xFF }, 3);
-
-    // packet params: preamble, explicit header, payload 0 (per-packet), CRC on, standard IQ
-    cmd((uint8_t[]){ CMD_SET_PACKET_PARAMS, 0, (uint8_t)s_cfg.preamble, 0x00, 0x00, 0x01, 0x00 }, 7);
 
     s_ready = true;
     (void)reg_rmw;   // (kept for future register tweaks)
@@ -295,6 +314,24 @@ static uint16_t irq_status(void)
     return (uint16_t)((r[0] << 8) | r[1]);
 }
 static void standby_rc(void) { cmd((uint8_t[]){ CMD_SET_STANDBY, 0x00 }, 2); wait_busy(200); }
+
+esp_err_t nucleo_lora_reconfigure(const nucleo_lora_cfg_t *cfg)
+{
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    if (!cfg) return ESP_ERR_INVALID_ARG;
+    nucleo_lora_cfg_t nc = *cfg;
+    cfg_sanitize(&nc);
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(10000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    standby_rc();
+    s_cfg = nc;
+    apply_radio_cfg(&s_cfg);
+    cmd((uint8_t[]){ CMD_CLEAR_IRQ, 0xFF, 0xFF }, 3);
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "reconfigured: %.1f MHz SF%d BW%d CR4/%d %+d dBm sync 0x%02x pre %d",
+             (double)s_cfg.freq_mhz, s_cfg.sf, s_cfg.bw_khz, s_cfg.cr, s_cfg.power_dbm,
+             s_cfg.sync_word, s_cfg.preamble);
+    return ESP_OK;
+}
 
 esp_err_t nucleo_lora_send(const uint8_t *data, size_t len)
 {
@@ -459,12 +496,58 @@ static esp_err_t recv_post(httpd_req_t *req)
     return r;
 }
 
+static esp_err_t config_post(httpd_req_t *req)
+{
+    if (!s_ready) { httpd_resp_set_status(req, "503 Service Unavailable"); return httpd_resp_sendstr(req, "{\"error\":\"lora not initialised\"}"); }
+    if (req->content_len <= 0 || req->content_len > 512) {
+        httpd_resp_set_status(req, "400 Bad Request");
+        return httpd_resp_sendstr(req, "{\"error\":\"json body required\"}");
+    }
+    char body[513];
+    int got = 0;
+    while (got < req->content_len) {
+        int r = httpd_req_recv(req, body + got, (size_t)(req->content_len - got));
+        if (r <= 0) break;
+        got += r;
+    }
+    body[got] = 0;
+    cJSON *j = cJSON_Parse(body);
+    if (!j) { httpd_resp_set_status(req, "400 Bad Request"); return httpd_resp_sendstr(req, "{\"error\":\"bad json\"}"); }
+    nucleo_lora_cfg_t nc;
+    nucleo_lora_cfg_get(&nc);
+    cJSON *v;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "freq_mhz"))) nc.freq_mhz = (float)v->valuedouble;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "sf"))) nc.sf = (int)v->valuedouble;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "bw_khz"))) nc.bw_khz = (int)v->valuedouble;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "cr"))) nc.cr = (int)v->valuedouble;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "power_dbm"))) nc.power_dbm = (int)v->valuedouble;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "sync_word"))) nc.sync_word = (int)v->valuedouble;
+    if (cJSON_IsNumber(v = cJSON_GetObjectItem(j, "preamble"))) nc.preamble = (int)v->valuedouble;
+    cJSON_Delete(j);
+    esp_err_t e = nucleo_lora_reconfigure(&nc);
+    httpd_resp_set_type(req, "application/json");
+    if (e != ESP_OK) {
+        httpd_resp_set_status(req, "500 Internal Server Error");
+        char b[48]; snprintf(b, sizeof(b), "{\"error\":\"apply failed %d\"}", (int)e);
+        return httpd_resp_sendstr(req, b);
+    }
+    nucleo_lora_cfg_get(&nc);
+    bool g = true; float f; int pw, sf, bw, cr, sy;
+    nucleo_prefs_load_cap(&g, &f, &pw, &sf, &bw, &cr, &sy);
+    nucleo_prefs_save_cap(g, nc.freq_mhz, nc.power_dbm, nc.sf, nc.bw_khz, nc.cr, nc.sync_word);
+    char b[192];
+    snprintf(b, sizeof(b), "{\"ok\":true,\"freq_mhz\":%.1f,\"sf\":%d,\"bw_khz\":%d,\"cr\":%d,\"power_dbm\":%d,\"sync_word\":%d,\"preamble\":%d,\"saved\":true}",
+             (double)nc.freq_mhz, nc.sf, nc.bw_khz, nc.cr, nc.power_dbm, nc.sync_word, nc.preamble);
+    return httpd_resp_sendstr(req, b);
+}
+
 esp_err_t nucleo_lora_register(httpd_handle_t server)
 {
     httpd_uri_t routes[] = {
         { .uri = "/api/lora/status", .method = HTTP_GET,  .handler = status_get },
         { .uri = "/api/lora/send",   .method = HTTP_POST, .handler = send_post },
         { .uri = "/api/lora/recv",   .method = HTTP_POST, .handler = recv_post },
+        { .uri = "/api/lora/config", .method = HTTP_POST, .handler = config_post },
     };
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++)
         httpd_register_uri_handler(server, &routes[i]);

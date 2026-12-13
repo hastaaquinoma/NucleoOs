@@ -603,14 +603,14 @@ void app_main(void)
         ESP_LOGW(TAG, "IR init failed (GPIO busy?)");
     bootmark("ir");
     if (!solo && !sdc_install) {   // Cap LoRa-1262: GNSS UART2 task + SX1262 radio (full OS only, tuned by settings.json "cap")
-        bool gps_en = true; float lfreq = 915.0f; int lpow = 14, lsf = 9;
-        nucleo_prefs_load_cap(&gps_en, &lfreq, &lpow, &lsf);
+        bool gps_en = true; float lfreq = 915.0f; int lpow = 14, lsf = 9, lbw = 125, lcr = 5, lsync = 0x34;
+        nucleo_prefs_load_cap(&gps_en, &lfreq, &lpow, &lsf, &lbw, &lcr, &lsync);
         if (gps_en) {
             esp_err_t ge = nucleo_gps_init();   // no-op-safe: quiet UART / EXT display owns the pins
             if (ge != ESP_OK && ge != ESP_ERR_INVALID_STATE) ESP_LOGW(TAG, "GNSS init failed: %s", esp_err_to_name(ge));
         }
         nucleo_lora_cfg_t lc; nucleo_lora_cfg_defaults(&lc);
-        lc.freq_mhz = lfreq; lc.power_dbm = lpow; lc.sf = lsf;
+        lc.freq_mhz = lfreq; lc.power_dbm = lpow; lc.sf = lsf; lc.bw_khz = lbw; lc.cr = lcr; lc.sync_word = lsync;
         esp_err_t le = nucleo_lora_init(&lc, nucleo_kbd_i2c_bus());   // absent module -> NOT_FOUND, boot carries on
         if (le != ESP_OK) ESP_LOGW(TAG, "LoRa init: %s (Cap LoRa-1262 not fitted?)", esp_err_to_name(le));
     }

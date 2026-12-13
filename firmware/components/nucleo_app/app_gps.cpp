@@ -8,6 +8,7 @@
 #include "nucleo_i18n.h"
 #include "nucleo_gps.h"
 #include "nucleo_lora.h"
+#include "nucleo_prefs.h"   // cap.* persistence from the LoRa config page
 #include "nucleo_kbd.h"    // ADV system I2C bus (PI4IOE RF-switch enable)
 #include "esp_timer.h"
 #include "esp_log.h"   // globe redraw timing (WARN, throttled)
@@ -46,6 +47,20 @@ static void globe_center(float *clon, float *clat)
 static int64_t s_last_draw_us;
 static char s_lora_status[48] = "";
 static char s_lora_last[64] = "";
+enum { LP_LINK, LP_COMPOSE, LP_CONFIG };
+static int s_lora_page;
+static char s_compose[49] = "";
+static int s_cfg_row;
+static nucleo_lora_cfg_t s_cfg_edit;
+static int s_beacon_s;                 // 0 = off, else interval seconds
+static int64_t s_beacon_next_us;
+static uint32_t s_beacon_count;
+struct LoraLog { char text[36]; int rssi; int snr; uint32_t t_s; };
+static LoraLog s_rxlog[4];
+static int s_rxlog_n;
+static int s_rssi_hist[24];
+static int s_rssi_n;
+static void send_test(void);   // fwd: the poll beacon sends through it
 
 static const char *view_name(int i)
 {
@@ -143,8 +158,21 @@ static uint32_t state_key(void)
             break;
         default:   // V_LORA
             mix(nucleo_lora_tx_count()); mix(nucleo_lora_rx_count());
+            mix((uint32_t)s_lora_page); mix((uint32_t)s_cfg_row);
+            mix((uint32_t)s_beacon_s); mix(s_beacon_count);
+            if (s_beacon_s > 0) {
+                int64_t rem = (s_beacon_next_us - esp_timer_get_time()) / 2000000;
+                mix((uint32_t)(rem > 0 ? rem : 0));
+            }
+            mix((uint32_t)s_rxlog_n);
+            if (s_rxlog_n) mix((uint32_t)(s_rxlog[0].rssi + 200));
+            mix((uint32_t)(s_cfg_edit.freq_mhz * 10.0f + 0.5f));
+            mix((uint32_t)s_cfg_edit.sf); mix((uint32_t)s_cfg_edit.bw_khz);
+            mix((uint32_t)s_cfg_edit.cr); mix((uint32_t)(s_cfg_edit.power_dbm + 32));
+            mix((uint32_t)s_cfg_edit.sync_word);
             for (const char *s = s_lora_last; *s; s++) mix((uint8_t)*s);
             for (const char *s = s_lora_status; *s; s++) mix((uint8_t)*s);
+            for (const char *s = s_compose; *s; s++) mix((uint8_t)*s);
             break;
     }
     return h;
@@ -162,16 +190,31 @@ static bool poll(void)
         }
         s_last_rot_us = now;
     }
-    // LoRa view: keep a short receive window open so packets show up live.
+    // LoRa view: beacon transmissions when due + short receive windows (packet log live).
     if (s_view == V_LORA && nucleo_lora_present()) {
+        int64_t now_us = esp_timer_get_time();
+        if (s_beacon_s > 0 && now_us >= s_beacon_next_us) {
+            send_test();   // position packet with status line
+            s_beacon_count++;
+            s_beacon_next_us = now_us + (int64_t)s_beacon_s * 1000000;
+        }
         uint8_t buf[255]; size_t n = 0; int rssi = 0, snr = 0;
         if (nucleo_lora_recv(buf, sizeof(buf), 90, &n, &rssi, &snr) == ESP_OK) {
             int o = snprintf(s_lora_last, sizeof(s_lora_last), "%d dBm SNR %.1f: ", rssi, snr / 10.0);
             for (size_t i = 0; i < n && o < (int)sizeof(s_lora_last) - 1; i++)
                 s_lora_last[o++] = (buf[i] >= 32 && buf[i] < 127) ? (char)buf[i] : '.';
             s_lora_last[o] = 0;
+            for (int i = 3; i > 0; i--) s_rxlog[i] = s_rxlog[i - 1];   // newest first
+            LoraLog &e = s_rxlog[0];
+            memset(&e, 0, sizeof(e));
+            e.rssi = rssi; e.snr = snr; e.t_s = (uint32_t)(esp_timer_get_time() / 1000000);
+            for (size_t i = 0; i < n && i < sizeof(e.text) - 1; i++)
+                e.text[i] = (buf[i] >= 32 && buf[i] < 127) ? (char)buf[i] : '.';
+            if (s_rxlog_n < 4) s_rxlog_n++;
+            if (s_rssi_n < 24) s_rssi_hist[s_rssi_n++] = rssi;
+            else { memmove(&s_rssi_hist[0], &s_rssi_hist[1], 23 * sizeof(int)); s_rssi_hist[23] = rssi; }
             s_last_draw_us = 0;
-            s_key_set = false;   // new packet text: draw() re-syncs the key when it paints
+            s_key_set = false;   // new packet: draw() re-syncs the key when it paints
             return true;
         }
     }
@@ -871,49 +914,169 @@ static void view_data(int top, int h, int y0)
     snprintf(b, sizeof(b), "%02d:%02d:%02d UTC", st.hour, st.min, st.sec); kv(8, y0 + 102, "UTC", b);
 }
 
+// ---- LoRa view ------------------------------------------------------------------------------------
+// Three TAB pages inside the LoRa view: LINK (status + RX log + RSSI sparkline + beacon),
+// COMPOSE (type a message, ENTER sends; empty ENTER sends the position packet) and
+// CONFIG (freq/SF/BW/CR/power/sync - arrows adjust, ENTER applies live + persists cap.*).
+static void view_lora_link(int y0)
+{
+    nucleo_lora_cfg_t cfg;
+    nucleo_lora_cfg_get(&cfg);
+    char b[72];
+    d.setTextSize(1);
+    snprintf(b, sizeof(b), "%.1f MHz SF%d BW%d CR4/%d", (double)cfg.freq_mhz, cfg.sf, cfg.bw_khz, cfg.cr);
+    d.setTextColor(FG, BG); d.setCursor(8, y0 + 2); d.print(b);
+    snprintf(b, sizeof(b), "%+d dBm sync 0x%02x TX %lu RX %lu", cfg.power_dbm, cfg.sync_word,
+             (unsigned long)nucleo_lora_tx_count(), (unsigned long)nucleo_lora_rx_count());
+    d.setCursor(8, y0 + 14); d.print(b);
+    if (s_beacon_s > 0) {
+        int64_t rem = (s_beacon_next_us - esp_timer_get_time()) / 1000000;
+        if (rem < 0) rem = 0;
+        snprintf(b, sizeof(b), "BEACON %ds #%lu -%llds", s_beacon_s, (unsigned long)s_beacon_count, (long long)rem);
+    } else {
+        snprintf(b, sizeof(b), "%s", TR5("BEACON off (B)", "BEACON off (B)", "BEACON off (B)", "BEACON off (B)", "BEACON aus (B)"));
+    }
+    d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 26); d.print(b);
+    if (s_lora_status[0]) { d.setTextColor(C_GREEN, BG); d.setCursor(8, y0 + 37); d.print(s_lora_status); }
+    // RSSI sparkline of the last 24 received packets
+    d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 48); d.print("RSSI");
+    if (s_rssi_n == 0) {
+        d.setCursor(44, y0 + 48);
+        d.print(TR5("ancora nessun pacchetto", "no packets yet", "aun sin paquetes", "aucun paquet", "noch keine Pakete"));
+    } else {
+        int base = y0 + 62;
+        d.drawLine(38, base, 38 + 24 * 8, base, dim_color(MUTED, 60));
+        for (int i = 0; i < s_rssi_n; i++) {
+            int h = (s_rssi_hist[i] + 120) * 14 / 90;
+            if (h < 1) h = 1;
+            if (h > 14) h = 14;
+            unsigned short col = s_rssi_hist[i] > -90 ? C_GREEN : s_rssi_hist[i] > -110 ? C_YELLOW : MUTED;
+            d.fillRect(40 + i * 8, base - h, 4, h, col);
+        }
+    }
+    // packet log (newest first): time, RSSI, SNR, text
+    if (s_rxlog_n == 0) {
+        d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 70);
+        d.print(TR5("(nessuna attivit\xc3\xa0 RX - ascolto in corso)", "(no RX activity - listening)", "(sin actividad RX - escuchando)", "(aucune activit\xc3\xa9 RX)", "(keine RX-Aktivit\xc3\xa4t)"));
+    } else {
+        for (int i = 0; i < s_rxlog_n && i < 3; i++) {
+            const LoraLog &e = s_rxlog[i];
+            char tb[64];
+            snprintf(tb, sizeof(tb), "%02lu:%02lu %+d %+.1f %s",
+                     (unsigned long)((e.t_s / 60) % 60), (unsigned long)(e.t_s % 60),
+                     e.rssi, e.snr / 10.0, e.text);
+            d.setTextColor(FG, BG); d.setCursor(8, y0 + 68 + i * 10); d.print(tb);
+        }
+    }
+}
+
+static void view_lora_compose(int y0)
+{
+    d.setTextSize(1);
+    d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 2);
+    d.print(TR5("Scrivi - INTRO invia (vuoto = posizione GPS)", "Type - ENTER sends (empty = GPS position)",
+                "Escribe - INTRO envia (vacio = posicion GPS)", "Ecris - ENTREE envoie", "Tippen - ENTER sendet"));
+    int len = (int)strlen(s_compose);
+    char line[42];
+    d.setTextColor(FG, BG);
+    snprintf(line, sizeof(line), "%.*s", 39, s_compose);
+    d.setCursor(8, y0 + 16); d.print(line);
+    if (len > 39) {
+        snprintf(line, sizeof(line), "%.*s", 39, s_compose + 39);
+        d.setCursor(8, y0 + 27); d.print(line);
+    }
+    int cxp = 8 + (len >= 39 ? (len - 39) : len) * 6;
+    int cyp = y0 + (len >= 39 ? 27 : 16);
+    d.setCursor(cxp, cyp); d.print("_");
+    if (s_lora_status[0]) { d.setTextColor(C_GREEN, BG); d.setCursor(8, y0 + 48); d.print(s_lora_status); }
+    d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 66);
+    d.print(TR5("massimo 48 caratteri", "48 chars max", "maximo 48 caracteres", "48 car. max", "max. 48 Zeichen"));
+}
+
+static void view_lora_config(int y0)
+{
+    d.setTextSize(1);
+    static const char *ROWS[6] = { "Frec.", "SF", "BW", "CR", "Pot.", "Sync" };
+    char vb[28], lb[40];
+    for (int i = 0; i < 6; i++) {
+        bool sel = (i == s_cfg_row);
+        switch (i) {
+            case 0: snprintf(vb, sizeof(vb), "%.1f MHz", (double)s_cfg_edit.freq_mhz); break;
+            case 1: snprintf(vb, sizeof(vb), "SF%d", s_cfg_edit.sf); break;
+            case 2: snprintf(vb, sizeof(vb), "%d kHz", s_cfg_edit.bw_khz); break;
+            case 3: snprintf(vb, sizeof(vb), "4/%d", s_cfg_edit.cr); break;
+            case 4: snprintf(vb, sizeof(vb), "%+d dBm", s_cfg_edit.power_dbm); break;
+            default: snprintf(vb, sizeof(vb), "0x%02x %s", s_cfg_edit.sync_word,
+                              s_cfg_edit.sync_word == 0x34 ? "public" : s_cfg_edit.sync_word == 0x12 ? "private" : ""); break;
+        }
+        snprintf(lb, sizeof(lb), "%s %s", ROWS[i], vb);
+        d.setTextColor(sel ? 0xFFFF : MUTED, BG);
+        if (sel) { d.setCursor(4, y0 + 4 + i * 13); d.print(">"); }
+        d.setCursor(14, y0 + 4 + i * 13); d.print(lb);
+    }
+    if (s_cfg_row == 0) {   // frequency presets hint
+        d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 86);
+        d.print(TR5("INTRO: 868.1 / 915 / 923.2", "ENTER: 868.1 / 915 / 923.2", "INTRO: 868.1 / 915 / 923.2", "ENTREE: 868.1 / 915 / 923.2", "ENTER: 868.1 / 915 / 923.2"));
+    }
+    if (s_lora_status[0]) { d.setTextColor(C_GREEN, BG); d.setCursor(150, y0 + 86); d.print(s_lora_status); }
+}
+
 static void view_lora(int top, int h, int y0)
 {
     (void)top; (void)h;
     d.setTextSize(1);
-    char b[72];
     if (!nucleo_lora_present()) {
         d.setTextColor(C_YELLOW, BG); d.setCursor(8, y0 + 4);
         d.print(TR5("SX1262 non rilevato - Cap LoRa-1262 montata?", "SX1262 not detected - is the Cap LoRa-1262 fitted?",
-                    "SX1262 no detectado: ¿está montada la Cap LoRa-1262?", "SX1262 non detecte", "SX1262 nicht erkannt"));
+                    "SX1262 no detectado: ¿esta montada la Cap LoRa-1262?", "SX1262 non detecte", "SX1262 nicht erkannt"));
         return;
     }
-    nucleo_lora_cfg_t cfg; nucleo_lora_cfg_get(&cfg);
-    snprintf(b, sizeof(b), "%.1f MHz  SF%d BW%d CR4/%d", (double)cfg.freq_mhz, cfg.sf, cfg.bw_khz, cfg.cr);
-    d.setTextColor(FG, BG); d.setCursor(8, y0 + 4); d.print(b);
-    snprintf(b, sizeof(b), "+%d dBm  sync 0x%02x  TX %lu  RX %lu", cfg.power_dbm, cfg.sync_word,
-             (unsigned long)nucleo_lora_tx_count(), (unsigned long)nucleo_lora_rx_count());
-    d.setCursor(8, y0 + 18); d.print(b);
-    if (s_lora_status[0]) { d.setTextColor(C_GREEN, BG); d.setCursor(8, y0 + 34); d.print(s_lora_status); }
-    if (s_lora_last[0]) {
-        d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 50);
-        d.print(TR5("Ultimo RX:", "Last RX:", "Último RX:", "Dernier RX:", "Letzter RX:"));
-        d.setTextColor(FG, BG); d.setCursor(8, y0 + 62); d.print(s_lora_last);
+    switch (s_lora_page) {
+        case LP_COMPOSE: view_lora_compose(y0); break;
+        case LP_CONFIG:  view_lora_config(y0); break;
+        default:         view_lora_link(y0); break;
     }
-    d.setTextColor(MUTED, BG); d.setCursor(8, y0 + 86);
-    d.print(TR5("INVIO = invia pacchetto posizione", "ENTER = send position packet", "INTRO = enviar paquete de posición",
-                "ENTREE = envoi position", "ENTER = Positionspaket senden"));
 }
 
 static void draw(void)
 {
-    if (s_hint_view != s_view) {
-        s_hint_view = s_view;
-        nucleo_app_set_hint(s_view == V_GLOBE
-            ? TR5("INTRO auto  \xe2\x86\x90\xe2\x86\x92 gira  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centro",
-                  "ENTER auto  \xe2\x86\x90\xe2\x86\x92 spin  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centre",
-                  "INTRO auto  \xe2\x86\x90\xe2\x86\x92 gira  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centro",
-                  "ENTER auto  \xe2\x86\x90\xe2\x86\x92 tourne \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centre",
-                  "ENTER auto  \xe2\x86\x90\xe2\x86\x92 drehen \xe2\x86\x91\xe2\x86\x93 Sat  \xe2\x8c\xab Mitte")
-            : TR5("INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc esci",
-                  "ENTER zoom+  \xe2\x8c\xab zoom-  tab view   esc back",
-                  "INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc salir",
-                  "ENTER zoom+  \xe2\x8c\xab zoom-  tab vue    esc retour",
-                  "ENTER zoom+  \xe2\x8c\xab zoom-  tab Ansicht esc zurueck"));
+    {
+        int hk = s_view * 10 + (s_view == V_LORA ? s_lora_page : 0);
+        if (s_hint_view != hk) {
+            s_hint_view = hk;
+            const char *hint;
+            if (s_view == V_GLOBE)
+                hint = TR5("INTRO auto  \xe2\x86\x90\xe2\x86\x92 gira  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centro",
+                           "ENTER auto  \xe2\x86\x90\xe2\x86\x92 spin  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centre",
+                           "INTRO auto  \xe2\x86\x90\xe2\x86\x92 gira  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centro",
+                           "ENTER auto  \xe2\x86\x90\xe2\x86\x92 tourne \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centre",
+                           "ENTER auto  \xe2\x86\x90\xe2\x86\x92 drehen \xe2\x86\x91\xe2\x86\x93 Sat  \xe2\x8c\xab Mitte");
+            else if (s_view == V_LORA && s_lora_page == LP_COMPOSE)
+                hint = TR5("scrivi  INTRO invia  \xe2\x8c\xab cancella  esc indietro",
+                           "type  ENTER send  \xe2\x8c\xab delete  esc back",
+                           "escribe  INTRO envia  \xe2\x8c\xab borra  esc vuelve",
+                           "ecris  ENTREE envoi  \xe2\x8c\xab efface  esc retour",
+                           "tippen  ENTER senden  \xe2\x8c\xab loschen  esc zuruck");
+            else if (s_view == V_LORA && s_lora_page == LP_CONFIG)
+                hint = TR5("\xe2\x86\x91\xe2\x86\x93 riga  \xe2\x86\x90\xe2\x86\x92 valore  INTRO salva",
+                           "\xe2\x86\x91\xe2\x86\x93 row  \xe2\x86\x90\xe2\x86\x92 value  ENTER save",
+                           "\xe2\x86\x91\xe2\x86\x93 fila  \xe2\x86\x90\xe2\x86\x92 valor  INTRO guarda",
+                           "\xe2\x86\x91\xe2\x86\x93 ligne \xe2\x86\x90\xe2\x86\x92 valeur ENTREE sauve",
+                           "\xe2\x86\x91\xe2\x86\x93 Zeile \xe2\x86\x90\xe2\x86\x92 Wert ENTER speichern");
+            else if (s_view == V_LORA)
+                hint = TR5("TAB pagine  INTRO pos  B beacon  esc esci",
+                           "TAB pages  ENTER pos  B beacon  esc back",
+                           "TAB paginas  INTRO posicion  B beacon  esc salir",
+                           "TAB pages  ENTREE pos  B beacon  esc retour",
+                           "TAB Seiten ENTER Pos  B Beacon esc zuruck");
+            else
+                hint = TR5("INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc esci",
+                           "ENTER zoom+  \xe2\x8c\xab zoom-  tab view   esc back",
+                           "INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc salir",
+                           "ENTER zoom+  \xe2\x8c\xab zoom-  tab vue    esc retour",
+                           "ENTER zoom+  \xe2\x8c\xab zoom-  tab Ansicht esc zurueck");
+            nucleo_app_set_hint(hint);
+        }
     }
     int top = nucleo_app_content_top(), h = nucleo_app_content_height();
     // Globe same-view frames skip the clear: the disc blits atomically over the old
@@ -949,10 +1112,22 @@ static void draw(void)
 static void cycle(int dir)
 {
     s_view = (s_view + dir + V_COUNT) % V_COUNT;
+    if (s_view == V_LORA) s_lora_page = LP_LINK;
     s_last_draw_us = 0;
     nucleo_app_request_draw();
 }
-static void tab(void) { cycle(+1); }
+static void tab(void)
+{
+    if (s_view == V_LORA) {
+        s_lora_page = (s_lora_page + 1) % 3;
+        if (s_lora_page == LP_CONFIG) nucleo_lora_cfg_get(&s_cfg_edit);
+        s_lora_status[0] = 0;
+        s_last_draw_us = 0;
+        nucleo_app_request_draw();
+        return;
+    }
+    cycle(+1);
+}
 static void zoom_in(void)
 {
     s_zoom = (s_zoom >= ZMAX) ? 0 : s_zoom + 1;   // past the maximum scale, wrap to the world
@@ -965,16 +1140,37 @@ static void zoom_out(void)
     s_last_draw_us = 0;
     nucleo_app_request_draw();
 }
+static void adj_cfg(int dir);   // fwd: back() adjusts config rows with LEFT
 static bool back(int key)
 {
+    if (key == NK_BACK && s_view == V_LORA && s_lora_page != LP_LINK) {
+        s_lora_page = LP_LINK; s_last_draw_us = 0; nucleo_app_request_draw(); return true;   // Esc: sub-page -> LINK
+    }
     if (key == NK_LEFT) {
         if (s_view == V_MAP) { zoom_out(); return true; }   // LEFT: opposite of ENTER on the map
         if (s_view == V_GLOBE) {                            // LEFT: spin the globe back
             s_globe_rot -= 6.0f; s_last_draw_us = 0; nucleo_app_request_draw(); return true;
         }
+        if (s_view == V_LORA && s_lora_page == LP_CONFIG) { adj_cfg(-1); return true; }
+        if (s_view == V_LORA && s_lora_page == LP_COMPOSE) {
+            size_t L = strlen(s_compose);
+            if (L) s_compose[L - 1] = 0;
+            nucleo_app_request_draw();
+            return true;
+        }
         cycle(-1); return true;
     }
     return false;   // Esc (NK_BACK) falls through: the framework closes the app
+}
+static void do_send(const char *txt)
+{
+    if (!nucleo_lora_present()) {
+        snprintf(s_lora_status, sizeof(s_lora_status), "%s", "SX1262 absent");
+        nucleo_app_request_draw(); return;
+    }
+    esp_err_t e = nucleo_lora_send((const uint8_t *)txt, strlen(txt));
+    snprintf(s_lora_status, sizeof(s_lora_status), "%s (%d B)", e == ESP_OK ? "TX OK" : "TX FAIL", (int)strlen(txt));
+    nucleo_app_request_draw();
 }
 static void send_test(void)
 {
@@ -989,8 +1185,47 @@ static void send_test(void)
                  (double)st.alt_m, st.sats_used);
     else
         snprintf(pkt, sizeof(pkt), "NUCLEOOS GPS no-fix sats%d", st.sats_view);
-    esp_err_t e = nucleo_lora_send((const uint8_t *)pkt, strlen(pkt));
-    snprintf(s_lora_status, sizeof(s_lora_status), "%s (%d B)", e == ESP_OK ? "TX OK" : "TX FAIL", (int)strlen(pkt));
+    do_send(pkt);
+}
+static void adj_cfg(int dir)
+{
+    nucleo_lora_cfg_t *c = &s_cfg_edit;
+    switch (s_cfg_row) {
+        case 0:
+            c->freq_mhz += dir * 0.1f;
+            if (c->freq_mhz < 860.0f) c->freq_mhz = 860.0f;
+            if (c->freq_mhz > 930.0f) c->freq_mhz = 930.0f;
+            c->freq_mhz = roundf(c->freq_mhz * 10.0f) / 10.0f;
+            break;
+        case 1: c->sf += dir; if (c->sf < 7) c->sf = 7; if (c->sf > 12) c->sf = 12; break;
+        case 2: {
+            static const int BWS[3] = { 125, 250, 500 };
+            int idx = 0;
+            for (int i = 0; i < 3; i++) if (BWS[i] == c->bw_khz) idx = i;
+            c->bw_khz = BWS[(idx + dir + 3) % 3];
+            break;
+        }
+        case 3: c->cr += dir; if (c->cr < 5) c->cr = 5; if (c->cr > 8) c->cr = 8; break;
+        case 4: c->power_dbm += dir; if (c->power_dbm < -9) c->power_dbm = -9; if (c->power_dbm > 22) c->power_dbm = 22; break;
+        default: c->sync_word = (c->sync_word == 0x34) ? 0x12 : 0x34; break;
+    }
+    s_last_draw_us = 0;
+    nucleo_app_request_draw();
+}
+static void apply_cfg(void)
+{
+    esp_err_t e = nucleo_lora_reconfigure(&s_cfg_edit);
+    if (e == ESP_OK) {
+        bool g = true; float f; int pw, sf, bw, cr, sy;
+        nucleo_lora_cfg_t cur;
+        nucleo_lora_cfg_get(&cur);   // the sanitised cfg actually applied
+        nucleo_prefs_load_cap(&g, &f, &pw, &sf, &bw, &cr, &sy);
+        nucleo_prefs_save_cap(g, cur.freq_mhz, cur.power_dbm, cur.sf, cur.bw_khz, cur.cr, cur.sync_word);
+        snprintf(s_lora_status, sizeof(s_lora_status), "%s", "GUARDADO");
+    } else {
+        snprintf(s_lora_status, sizeof(s_lora_status), "ERROR %d", (int)e);
+    }
+    s_last_draw_us = 0;
     nucleo_app_request_draw();
 }
 static void on_key(int key, char ch)
@@ -1021,8 +1256,64 @@ static void on_key(int key, char ch)
             return;
         }
     }
+    if (s_view == V_LORA) {
+        if (s_lora_page == LP_COMPOSE) {
+            if (key == NK_ENTER) {
+                if (s_compose[0]) { do_send(s_compose); s_compose[0] = 0; }
+                else send_test();   // empty message = position packet
+                return;
+            }
+            if (ch == '\b' || key == NK_DEL) {
+                size_t L = strlen(s_compose);
+                if (L) s_compose[L - 1] = 0;
+                s_lora_status[0] = 0;
+                nucleo_app_request_draw();
+                return;
+            }
+            if (key == NK_RIGHT) {
+                size_t L = strlen(s_compose);
+                if (L < sizeof(s_compose) - 1) { s_compose[L] = ' '; s_compose[L + 1] = 0; }
+                nucleo_app_request_draw();
+                return;
+            }
+            if (ch >= 32 && ch < 127) {
+                size_t L = strlen(s_compose);
+                if (L < sizeof(s_compose) - 1) { s_compose[L] = ch; s_compose[L + 1] = 0; s_lora_status[0] = 0; }
+                nucleo_app_request_draw();
+            }
+            return;   // composing swallows other keys (Esc handled by back())
+        }
+        if (s_lora_page == LP_CONFIG) {
+            if (key == NK_UP) { s_cfg_row = (s_cfg_row + 5) % 6; nucleo_app_request_draw(); return; }
+            if (key == NK_DOWN) { s_cfg_row = (s_cfg_row + 1) % 6; nucleo_app_request_draw(); return; }
+            if (key == NK_LEFT) { adj_cfg(-1); return; }
+            if (key == NK_RIGHT) { adj_cfg(+1); return; }
+            if (key == NK_ENTER) {
+                if (s_cfg_row == 0) {   // frequency presets 868.1 / 915.0 / 923.2
+                    static const float PRE[3] = { 868.1f, 915.0f, 923.2f };
+                    float nx = PRE[0];
+                    for (int i = 0; i < 3; i++) if (PRE[i] > s_cfg_edit.freq_mhz + 0.05f) { nx = PRE[i]; break; }
+                    s_cfg_edit.freq_mhz = nx;
+                    nucleo_app_request_draw();
+                } else apply_cfg();
+                return;
+            }
+            return;
+        }
+        // LINK page
+        if (key == NK_ENTER) { send_test(); return; }
+        if (ch == 'b' || ch == 'B') {
+            static const int BI[4] = { 0, 10, 30, 60 };
+            for (int i = 0; i < 4; i++) if (BI[i] == s_beacon_s) { s_beacon_s = BI[(i + 1) % 4]; break; }
+            if (s_beacon_s > 0) s_beacon_next_us = esp_timer_get_time() + (int64_t)s_beacon_s * 1000000;
+            s_last_draw_us = 0;
+            nucleo_app_request_draw();
+            return;
+        }
+        if (key == NK_RIGHT) { cycle(+1); return; }
+        // letters m/g/s/d fall through to the view switch below
+    }
     if (key == NK_RIGHT) { cycle(+1); return; }
-    if (s_view == V_LORA && key == NK_ENTER) { send_test(); return; }
     switch (ch) {
         case 'm': case 'M': s_view = V_MAP; break;
         case 'g': case 'G': s_view = V_GLOBE; break;
@@ -1031,6 +1322,7 @@ static void on_key(int key, char ch)
         case 'l': case 'L': s_view = V_LORA; break;
         default: return;
     }
+    if (s_view == V_LORA) s_lora_page = LP_LINK;
     s_last_draw_us = 0;
     nucleo_app_request_draw();
 }
@@ -1039,6 +1331,7 @@ static void enter(void)
     s_view = V_MAP;
     s_zoom = 0;
     s_globe_rot = 0; s_globe_auto = true; s_last_rot_us = 0; s_globe_selkey = 0; s_hint_view = -1;
+    s_lora_page = LP_LINK; s_compose[0] = 0; s_beacon_s = 0; s_cfg_row = 0;
     s_last_draw_us = 0;
     s_key_set = false;   // force a first paint even if the state matches an older session
     nucleo_gps_init();   // idempotent: starts the UART task if the boot skipped it (e.g. solo)

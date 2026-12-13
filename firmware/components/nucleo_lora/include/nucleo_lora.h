@@ -36,6 +36,10 @@ void nucleo_lora_cfg_defaults(nucleo_lora_cfg_t *cfg);
 // (older Cap LoRa868 without the expander still works). cfg NULL = defaults.
 esp_err_t nucleo_lora_init(const nucleo_lora_cfg_t *cfg, void *i2c_bus);
 bool      nucleo_lora_present(void);
+// Reconfigure the radio in place (freq/SF/BW/CR/power/sync/preamble): standby,
+// image calibration for the band, then RF/modem/PA programming. No reboot, no
+// SPI re-add. cfg is sanitised to module ranges. ESP_ERR_INVALID_STATE if !ready.
+esp_err_t nucleo_lora_reconfigure(const nucleo_lora_cfg_t *cfg);
 void      nucleo_lora_cfg_get(nucleo_lora_cfg_t *out);
 
 // Blocking implicit... explicit-header packet send. Waits for TxDone (IRQ status),
@@ -55,7 +59,9 @@ int      nucleo_lora_last_rssi_dbm(void);
 int      nucleo_lora_last_snr_db_x10(void);
 
 // GET /api/lora/status (JSON), POST /api/lora/send (body = raw payload, <=255 B),
-// POST /api/lora/recv?timeout_ms=N (JSON/text reply). Auth-gated like other hw APIs.
+// POST /api/lora/recv?timeout_ms=N (JSON/text reply),
+// POST /api/lora/config (JSON {freq_mhz,sf,bw_khz,cr,power_dbm,sync_word,preamble},
+// applied live + persisted to settings.json "cap"). Auth-gated like other hw APIs.
 esp_err_t nucleo_lora_register(httpd_handle_t server);
 
 #ifdef __cplusplus

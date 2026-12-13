@@ -356,6 +356,9 @@ static esp_err_t status_get(httpd_req_t *req)
         cJSON_AddBoolToObject(lora, "present", nucleo_lora_present());
         cJSON_AddNumberToObject(lora, "freq_mhz", lc.freq_mhz);
         cJSON_AddNumberToObject(lora, "sf", lc.sf);
+        cJSON_AddNumberToObject(lora, "bw_khz", lc.bw_khz);
+        cJSON_AddNumberToObject(lora, "cr", lc.cr);
+        cJSON_AddNumberToObject(lora, "sync_word", lc.sync_word);
         cJSON_AddNumberToObject(lora, "power_dbm", lc.power_dbm);
         cJSON_AddNumberToObject(lora, "tx", nucleo_lora_tx_count());
         cJSON_AddNumberToObject(lora, "rx", nucleo_lora_rx_count());
