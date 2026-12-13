@@ -532,9 +532,9 @@ static esp_err_t config_post(httpd_req_t *req)
         return httpd_resp_sendstr(req, b);
     }
     nucleo_lora_cfg_get(&nc);
-    bool g = true; float f; int pw, sf, bw, cr, sy;
-    nucleo_prefs_load_cap(&g, &f, &pw, &sf, &bw, &cr, &sy);
-    nucleo_prefs_save_cap(g, nc.freq_mhz, nc.power_dbm, nc.sf, nc.bw_khz, nc.cr, nc.sync_word);
+    bool g = true; float f; int pw, sf, bw, cr, sy, pre;
+    nucleo_prefs_load_cap(&g, &f, &pw, &sf, &bw, &cr, &sy, &pre);
+    nucleo_prefs_save_cap(g, nc.freq_mhz, nc.power_dbm, nc.sf, nc.bw_khz, nc.cr, nc.sync_word, nc.preamble);
     char b[192];
     snprintf(b, sizeof(b), "{\"ok\":true,\"freq_mhz\":%.1f,\"sf\":%d,\"bw_khz\":%d,\"cr\":%d,\"power_dbm\":%d,\"sync_word\":%d,\"preamble\":%d,\"saved\":true}",
              (double)nc.freq_mhz, nc.sf, nc.bw_khz, nc.cr, nc.power_dbm, nc.sync_word, nc.preamble);
