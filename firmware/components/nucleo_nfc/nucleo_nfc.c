@@ -85,6 +85,7 @@ static const char *TAG = "nucleo_nfc";
 
 static spi_device_handle_t s_spi;
 static bool s_ready;
+static bool s_field_on;
 static SemaphoreHandle_t s_lock;
 
 // ---- SPI transport (mode 1, CS=G6, shared SPI2 bus) ------------------------------------------
@@ -335,6 +336,7 @@ esp_err_t nucleo_nfc_init(void)
     direct(h, CMD_INITIAL_FIELD_ON, NULL, 0);
     vTaskDelay(pdMS_TO_TICKS(5));
     rmw(h, REG_OP_CTRL, OP_TX_EN | OP_RX_EN, 0);
+    s_field_on = true;
 
     s_ready = true;
     ESP_LOGI(TAG, "ST25R3916 ready (type %u rev %u)", type, rev);
@@ -349,8 +351,28 @@ void nucleo_nfc_field_off(void)
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) return;
     direct(s_spi, CMD_STOP_ALL, NULL, 0);
     rmw(s_spi, REG_OP_CTRL, 0, OP_TX_EN | OP_RX_EN);
+    s_field_on = false;
     xSemaphoreGive(s_lock);
 }
+
+void nucleo_nfc_set_field(bool on)
+{
+    if (!s_ready) return;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(2000)) != pdTRUE) return;
+    if (on) {
+        direct(s_spi, CMD_INITIAL_FIELD_ON, NULL, 0);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        rmw(s_spi, REG_OP_CTRL, OP_TX_EN | OP_RX_EN, 0);
+        s_field_on = true;
+    } else {
+        direct(s_spi, CMD_STOP_ALL, NULL, 0);
+        rmw(s_spi, REG_OP_CTRL, 0, OP_TX_EN | OP_RX_EN);
+        s_field_on = false;
+    }
+    xSemaphoreGive(s_lock);
+}
+
+bool nucleo_nfc_field_on(void) { return s_field_on; }
 
 // ---- NFC-A transactions --------------------------------------------------------------------------
 static bool xfer_crc(spi_device_handle_t h, const uint8_t *tx, int len, int timeout_ms)

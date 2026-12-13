@@ -269,6 +269,32 @@ static void gps_task(void *arg)
     }
 }
 
+esp_err_t nucleo_gps_send_raw(const char *line)
+{
+    if (!s_started || !line) return ESP_ERR_INVALID_STATE;
+    char buf[160];
+    size_t n = strlen(line);
+    if (n > sizeof(buf) - 3) n = sizeof(buf) - 3;
+    memcpy(buf, line, n);
+    if (n < 2 || buf[n - 2] != '\r' || buf[n - 1] != '\n') {
+        buf[n++] = '\r';
+        buf[n++] = '\n';
+    }
+    return uart_write_bytes(GPS_UART, buf, n) == (int)n ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t nucleo_gps_restart(int mode)   // CASIC $PCAS10: 0 hot, 1 warm, 3 cold
+{
+    if (mode != 0 && mode != 1 && mode != 3) return ESP_ERR_INVALID_ARG;
+    char body[16];
+    snprintf(body, sizeof(body), "PCAS10,%d", mode);
+    uint8_t x = 0;
+    for (const char *p = body; *p; p++) x ^= (uint8_t)*p;
+    char line[24];
+    snprintf(line, sizeof(line), "$%s*%02X", body, x);
+    return nucleo_gps_send_raw(line);
+}
+
 esp_err_t nucleo_gps_init(void)
 {
     if (s_started) return ESP_OK;

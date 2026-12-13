@@ -68,6 +68,12 @@ void nucleo_gps_csv_status(nucleo_gps_csv_status_t *out);
 // interval_s <= 0 keeps the current interval; valid range clamped to 1..3600.
 esp_err_t nucleo_gps_csv_set(bool enabled, int interval_s);
 
+// Send one raw line (with CRLF appended if missing) to the GNSS module over
+// UART2 TX. ESP_ERR_INVALID_STATE when the UART task is not running.
+esp_err_t nucleo_gps_send_raw(const char *line);
+// CASIC restart: mode 0 = hot, 1 = warm, 3 = cold ($PCAS10,<mode> with checksum).
+esp_err_t nucleo_gps_restart(int mode);
+
 // Register routes: GET /api/gps, POST /api/gps/log (auth-gated, like the other hw APIs).
 esp_err_t nucleo_gps_register(httpd_handle_t server);
 

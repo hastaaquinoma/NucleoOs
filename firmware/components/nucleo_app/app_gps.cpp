@@ -1223,11 +1223,11 @@ static void apply_cfg(void)
 {
     esp_err_t e = nucleo_lora_reconfigure(&s_cfg_edit);
     if (e == ESP_OK) {
-        bool g = true; float f; int pw, sf, bw, cr, sy;
+        bool g = true; float f; int pw, sf, bw, cr, sy, pre;
         nucleo_lora_cfg_t cur;
         nucleo_lora_cfg_get(&cur);   // the sanitised cfg actually applied
-        nucleo_prefs_load_cap(&g, &f, &pw, &sf, &bw, &cr, &sy);
-        nucleo_prefs_save_cap(g, cur.freq_mhz, cur.power_dbm, cur.sf, cur.bw_khz, cur.cr, cur.sync_word);
+        nucleo_prefs_load_cap(&g, &f, &pw, &sf, &bw, &cr, &sy, &pre);
+        nucleo_prefs_save_cap(g, cur.freq_mhz, cur.power_dbm, cur.sf, cur.bw_khz, cur.cr, cur.sync_word, cur.preamble);
         snprintf(s_lora_status, sizeof(s_lora_status), "%s", "GUARDADO");
     } else {
         snprintf(s_lora_status, sizeof(s_lora_status), "ERROR %d", (int)e);

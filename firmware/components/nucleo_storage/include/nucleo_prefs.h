@@ -59,10 +59,10 @@ bool nucleo_prefs_load_display_int(const char *key, int *v);
 // Cap expansion settings (settings.json "cap": gps_enabled, lora_freq_mhz, lora_power_dbm, lora_sf).
 // Same contract: each out-param written only when its key is present and valid; pass defaults in.
 bool nucleo_prefs_load_cap(bool *gps_enabled, float *lora_freq_mhz, int *lora_power_dbm, int *lora_sf,
-                           int *lora_bw_khz, int *lora_cr, int *lora_sync_word);
+                           int *lora_bw_khz, int *lora_cr, int *lora_sync_word, int *lora_preamble);
 // Persist the whole "cap" section (read-modify-write, other keys preserved).
 bool nucleo_prefs_save_cap(bool gps_enabled, float lora_freq_mhz, int lora_power_dbm, int lora_sf,
-                           int lora_bw_khz, int lora_cr, int lora_sync_word);
+                           int lora_bw_khz, int lora_cr, int lora_sync_word, int lora_preamble);
 
 #ifdef __cplusplus
 }

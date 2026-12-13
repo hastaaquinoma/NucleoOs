@@ -44,6 +44,9 @@ esp_err_t nucleo_nfc_mifare_read(uint8_t block, const nucleo_nfc_tag_t *tag, uin
 
 // Stop all activities and turn the RF field off (TX/RX enable bits cleared).
 void nucleo_nfc_field_off(void);
+// Turn the RF field on/off (initial-field-on command + TX/RX enable bits).
+void nucleo_nfc_set_field(bool on);
+bool nucleo_nfc_field_on(void);
 
 #ifdef __cplusplus
 }

@@ -43,6 +43,9 @@ esp_err_t nucleo_cc1101_set_freq(float freq_mhz);
 esp_err_t nucleo_cc1101_set_bitrate(int baud);
 esp_err_t nucleo_cc1101_set_power(int power_dbm);       // snapped to the allowed steps
 esp_err_t nucleo_cc1101_set_modulation(int modulation); // 0=2FSK 1=GFSK
+esp_err_t nucleo_cc1101_set_deviation(int deviation_hz); // clamped 1587..380800
+esp_err_t nucleo_cc1101_set_rx_bw(int rx_bw_hz);         // clamped 58000..812000
+esp_err_t nucleo_cc1101_set_preamble(int preamble_bits); // one of 16/24/32/48/64/96/128/192
 
 // Blocking transmit (<=60 bytes so one FIFO fill suffices): variable-length
 // packet with CRC, waits for MARCSTATE idle with an airtime-based timeout.

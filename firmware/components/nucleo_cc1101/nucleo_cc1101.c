@@ -245,6 +245,43 @@ static void set_band_switches(void)
 }
 static void idle(void) { strobe(s_spi, ST_SIDLE); }
 
+static void apply_bitrate(int baud)
+{
+    uint8_t e, m;
+    get_exp_mant((uint32_t)baud, 256, 28, 14, &e, &m);
+    reg_rmw(s_spi, REG_MDMCFG4, e, 0x0F);
+    reg_write(s_spi, REG_MDMCFG3, m);
+}
+static void apply_rx_bw(int hz)
+{
+    static const uint32_t bw_avg[15] = { 63000,74500,91500,109000,125500,148500,182500,217500,
+                                        251500,297500,365500,435000,502500,595000,731000 };
+    uint8_t be = 0, bm = 0;
+    for (int i = 0; i < 15; i++)
+        if ((uint32_t)hz < bw_avg[i]) { be = 3 - i/4; bm = 3 - i%4; break; }
+    reg_rmw(s_spi, REG_MDMCFG4, (uint8_t)((be << 6) | (bm << 4)), 0xF0);
+}
+static void apply_deviation(int hz)
+{
+    uint8_t e, m;
+    get_exp_mant((uint32_t)hz, 8, 17, 7, &e, &m);
+    reg_rmw(s_spi, REG_DEVIATN, (uint8_t)((e << 4) | m), 0x7F);
+}
+static const struct { int bits; uint8_t v; } PRE_TBL[] = {
+    {16,0},{24,1},{32,2},{48,3},{64,4},{96,5},{128,6},{192,7}
+};
+static void apply_preamble(int bits)
+{
+    uint8_t v = 0;
+    for (size_t i = 0; i < sizeof(PRE_TBL)/sizeof(PRE_TBL[0]); i++)
+        if (PRE_TBL[i].bits == bits) v = PRE_TBL[i].v;
+    reg_rmw(s_spi, REG_MDMCFG1, (uint8_t)(v << 4), 0x70);
+    int pqt = (bits - 4) / 4;
+    if (pqt < 0) pqt = 0;
+    if (pqt > 7) pqt = 7;
+    reg_rmw(s_spi, REG_PKTCTRL1, (uint8_t)(pqt << 5), 0xE0);
+}
+
 esp_err_t nucleo_cc1101_init(const nucleo_cc1101_cfg_t *cfg)
 {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
@@ -287,33 +324,14 @@ esp_err_t nucleo_cc1101_init(const nucleo_cc1101_cfg_t *cfg)
     reg_write(s_spi, REG_PKTLEN, 0xFF);
     // modulation: sync word 16/16, no Manchester, 2-FSK or GFSK
     reg_write(s_spi, REG_MDMCFG2, (uint8_t)(0x02 | (s_cfg.modulation == 1 ? 0x10 : 0x00)));
-    // preamble length (MDMCFG1 bits[6:4]): 16->0, 24->1, 32->2, 48->3, 64->4, 96->5, 128->6, 192->7
-    static const struct { int bits; uint8_t v; } PRE_TBL[] = {
-        {16,0},{24,1},{32,2},{48,3},{64,4},{96,5},{128,6},{192,7}
-    };
-    uint8_t pre_v = 0;
-    for (size_t i = 0; i < sizeof(PRE_TBL)/sizeof(PRE_TBL[0]); i++)
-        if (PRE_TBL[i].bits == s_cfg.preamble_bits) pre_v = PRE_TBL[i].v;
-    reg_rmw(s_spi, REG_MDMCFG1, (uint8_t)(pre_v << 4), 0x70);
+    apply_preamble(s_cfg.preamble_bits);   // MDMCFG1 NUM_PREAMBLE + PKTCTRL1 quality threshold
     // frequency + modem rates (each setter idles the chip first, like RadioLib)
     idle(); set_freq_regs(s_cfg.freq_mhz);
     idle(); apply_power();
     uint8_t e8, m8;
-    idle();
-    get_exp_mant((uint32_t)s_cfg.baud, 256, 28, 14, &e8, &m8);
-    reg_rmw(s_spi, REG_MDMCFG4, e8, 0x0F);
-    reg_write(s_spi, REG_MDMCFG3, m8);
-    idle();
-    {   // RX bandwidth via the datasheet average table
-        static const uint32_t bw_avg[15] = { 63000,74500,91500,109000,125500,148500,182500,217500,
-                                            251500,297500,365500,435000,502500,595000,731000 };
-        uint8_t be = 0, bm = 0;
-        for (int i = 0; i < 15; i++) if ((uint32_t)s_cfg.rx_bw_hz < bw_avg[i]) { be = 3 - i/4; bm = 3 - i%4; break; }
-        reg_rmw(s_spi, REG_MDMCFG4, (uint8_t)((be << 6) | (bm << 4)), 0xF0);
-    }
-    idle();
-    get_exp_mant((uint32_t)s_cfg.deviation_hz, 8, 17, 7, &e8, &m8);
-    reg_rmw(s_spi, REG_DEVIATN, (uint8_t)((e8 << 4) | m8), 0x7F);
+    idle(); apply_bitrate(s_cfg.baud);
+    idle(); apply_rx_bw(s_cfg.rx_bw_hz);
+    idle(); apply_deviation(s_cfg.deviation_hz);
     strobe(s_spi, ST_SFRX);
     strobe(s_spi, ST_SFTX);
     set_band_switches();
@@ -347,10 +365,7 @@ esp_err_t nucleo_cc1101_set_bitrate(int baud)
     if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
     idle();
     s_cfg.baud = baud;
-    uint8_t e, m;
-    get_exp_mant((uint32_t)baud, 256, 28, 14, &e, &m);
-    reg_rmw(s_spi, REG_MDMCFG4, e, 0x0F);
-    reg_write(s_spi, REG_MDMCFG3, m);
+    apply_bitrate(baud);
     xSemaphoreGive(s_lock);
     return ESP_OK;
 }
@@ -376,6 +391,47 @@ esp_err_t nucleo_cc1101_set_modulation(int modulation)
     idle();
     s_cfg.modulation = (modulation == 1) ? 1 : 0;
     reg_write(s_spi, REG_MDMCFG2, (uint8_t)(0x02 | (s_cfg.modulation ? 0x10 : 0x00)));
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+esp_err_t nucleo_cc1101_set_deviation(int deviation_hz)
+{
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    if (deviation_hz < 1587) deviation_hz = 1587;
+    if (deviation_hz > 380800) deviation_hz = 380800;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    idle();
+    s_cfg.deviation_hz = deviation_hz;
+    apply_deviation(deviation_hz);
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+esp_err_t nucleo_cc1101_set_rx_bw(int rx_bw_hz)
+{
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    if (rx_bw_hz < 58000) rx_bw_hz = 58000;
+    if (rx_bw_hz > 812000) rx_bw_hz = 812000;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    idle();
+    s_cfg.rx_bw_hz = rx_bw_hz;
+    apply_rx_bw(rx_bw_hz);
+    xSemaphoreGive(s_lock);
+    return ESP_OK;
+}
+
+esp_err_t nucleo_cc1101_set_preamble(int preamble_bits)
+{
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    bool valid = false;
+    for (size_t i = 0; i < sizeof(PRE_TBL)/sizeof(PRE_TBL[0]); i++)
+        if (PRE_TBL[i].bits == preamble_bits) valid = true;
+    if (!valid) return ESP_ERR_INVALID_ARG;
+    if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(5000)) != pdTRUE) return ESP_ERR_TIMEOUT;
+    idle();
+    s_cfg.preamble_bits = preamble_bits;
+    apply_preamble(preamble_bits);
     xSemaphoreGive(s_lock);
     return ESP_OK;
 }

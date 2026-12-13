@@ -243,7 +243,7 @@ bool nucleo_prefs_load_display_int(const char *key, int *v)
 }
 
 bool nucleo_prefs_load_cap(bool *gps_enabled, float *lora_freq_mhz, int *lora_power_dbm, int *lora_sf,
-                           int *lora_bw_khz, int *lora_cr, int *lora_sync_word)
+                           int *lora_bw_khz, int *lora_cr, int *lora_sync_word, int *lora_preamble)
 {
     cJSON *root = settings_load();
     if (!root) return false;
@@ -268,6 +268,9 @@ bool nucleo_prefs_load_cap(bool *gps_enabled, float *lora_freq_mhz, int *lora_po
         cJSON *sy = cJSON_GetObjectItem(cap, "lora_sync_word");
         if (lora_sync_word && cJSON_IsNumber(sy) && sy->valuedouble >= 0 && sy->valuedouble <= 255)
             *lora_sync_word = (int)sy->valuedouble;
+        cJSON *pre = cJSON_GetObjectItem(cap, "lora_preamble");
+        if (lora_preamble && cJSON_IsNumber(pre) && pre->valuedouble >= 4 && pre->valuedouble <= 60)
+            *lora_preamble = (int)pre->valuedouble;
     }
     cJSON_Delete(root);
     return ok;
@@ -303,7 +306,7 @@ static bool save_cap_item(const char *key, cJSON *val)
 }
 
 bool nucleo_prefs_save_cap(bool gps_enabled, float lora_freq_mhz, int lora_power_dbm, int lora_sf,
-                           int lora_bw_khz, int lora_cr, int lora_sync_word)
+                           int lora_bw_khz, int lora_cr, int lora_sync_word, int lora_preamble)
 {
     bool ok = true;
     ok = save_cap_item("gps_enabled", cJSON_CreateBool(gps_enabled)) && ok;
@@ -313,5 +316,6 @@ bool nucleo_prefs_save_cap(bool gps_enabled, float lora_freq_mhz, int lora_power
     ok = save_cap_item("lora_bw_khz", cJSON_CreateNumber(lora_bw_khz)) && ok;
     ok = save_cap_item("lora_cr", cJSON_CreateNumber(lora_cr)) && ok;
     ok = save_cap_item("lora_sync_word", cJSON_CreateNumber(lora_sync_word)) && ok;
+    ok = save_cap_item("lora_preamble", cJSON_CreateNumber(lora_preamble)) && ok;
     return ok;
 }
