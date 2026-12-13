@@ -15,6 +15,7 @@
 #include <string.h>
 #include "app_gfx.h"
 #include "worldmap_data.h"
+#include "borders_data.h"   // country borders (open polylines), drawn at zoom >= x4
 
 enum { V_MAP, V_SKY, V_DATA, V_LORA, V_COUNT };
 static int s_view;
@@ -80,41 +81,61 @@ static bool poll(void)
 
 // ---- views --------------------------------------------------------------------------------------
 // World map palette (RGB565 literals): deep ocean, steel-blue land, pale coastline.
-#define MAP_OCEAN 0x0866   // ~(10,30,55)
-#define MAP_LAND  0x294E   // ~(45,80,115)
-#define MAP_COAST 0xA3DD   // ~(160,195,235)
-#define MAP_GRAT  0x10A8   // ~(18,44,70)
+#define MAP_OCEAN   0x0866   // ~(8,26,48)
+#define MAP_LAND    0x3170   // ~(55,92,128)
+#define MAP_COAST   0xB37E   // ~(180,215,245)
+#define MAP_GRAT    0x10A8   // ~(18,44,70)
+#define MAP_BORDER  0xCAAC   // ~(200,170,100) amber
 
 // Per-row scanline crossings collected in ONE walk of the coast table (the table is
 // lon/lat PAIRS separated by 0x7FFF sentinels and must be consumed SEQUENTIALLY -
-// stepping two-at-a-time misaligns every pair after a sentinel). mh rows x 48.
-#define MAP_MAXROWS 128
-#define MAP_MAXCROSS 48
+// stepping two-at-a-time misaligns every pair after a sentinel). The world row
+// through Indonesia peaks at 56 crossings, so the cap is 72: dropping crossings
+// would break the even-odd pairing (streaks/bands) on those rows.
+#define MAP_MAXROWS 120
+#define MAP_MAXCROSS 72
 static int16_t s_cross[MAP_MAXROWS][MAP_MAXCROSS];
 static uint8_t s_cross_n[MAP_MAXROWS];
 
-// Walk every coastline segment once under the current view window (centre cenlon/cenlat,
-// degpp degrees per pixel, pixel centre ccx/ccy), invoking f(x1,y1,x2,y2) per segment.
-// Segments jumping the data antimeridian (|dlon| >= 180 in raw coords) are skipped.
+// Walk every segment of a deg x10 pair table once under the current view window
+// (centre cenlon/cenlat, degpp degrees per pixel, pixel centre ccx/ccy), invoking
+// f(x1,y1,x2,y2) per segment. Three correctness rules, all learned the hard way:
+//  - close_ring: land rings are OPEN in the table (last point != first); without the
+//    closing segment the fill's even-odd parity breaks on the gap's rows (streaks).
+//  - relative wrap: a segment straddling the cenlon+-180 discontinuity flips its
+//    endpoints to opposite screen edges (a 900px line across the map) - skip it
+//    when the wrapped delta jumps by >=180 (raw |dlon|>=180 is the same guard for
+//    segments stored across the data antimeridian).
+//  - pixel dedup: at world zoom most table points share a pixel; emitting them all
+//    aliases the outline into noise. Zero-length pixel segments are skipped.
 template <typename F>
-static void walk_coast(float cenlon, float cenlat, float degpp, int ccx, int ccy, F &&f)
+static void walk_coast(const int16_t *tab, int vals, bool close_ring,
+                       float cenlon, float cenlat, float degpp, int ccx, int ccy, F &&f)
 {
-    const int vals = (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0]));
-    int i = 0, px = 0, py = 0;
-    float plon = 0;
+    int i = 0, px = 0, py = 0, sx = 0, sy = 0;
+    float plon = 0, pdl = 0, slon = 0, sdl = 0;
     bool pen = false;
+    auto seg = [&](int x, int y, float lon, float dl) {
+        if (fabsf(lon - plon) < 180.0f && fabsf(dl - pdl) < 180.0f && (x != px || y != py))
+            f(px, py, x, y);
+    };
     while (i < vals) {
-        int16_t v = WORLD_MAP[i++];
-        if (v == 0x7FFF) { pen = false; continue; }
+        int16_t v = tab[i++];
+        if (v == 0x7FFF) {
+            if (pen && close_ring) seg(sx, sy, slon, sdl);   // land rings: close the loop
+            pen = false;
+            continue;
+        }
         if (i >= vals) break;
-        float lon = v / 10.0f, lat = WORLD_MAP[i++] / 10.0f;
+        float lon = v / 10.0f, lat = tab[i++] / 10.0f;
         float dl = lon - cenlon;
         while (dl > 180.0f) dl -= 360.0f;
         while (dl < -180.0f) dl += 360.0f;
         int x = ccx + (int)(dl / degpp);
         int y = ccy - (int)((lat - cenlat) / degpp);
-        if (pen && fabsf(lon - plon) < 180.0f) f(px, py, x, y);
-        px = x; py = y; plon = lon; pen = true;
+        if (!pen) { sx = x; sy = y; slon = lon; sdl = dl; pen = true; }
+        else seg(x, y, lon, dl);
+        px = x; py = y; plon = lon; pdl = dl;
     }
 }
 
@@ -166,7 +187,8 @@ static void view_map(int top, int h, int y0)
     // Land fill: one walk collects each segment's crossings into its rows, then the
     // even-odd rule fills between pairs (islands and lakes come out right).
     memset(s_cross_n, 0, sizeof(s_cross_n));
-    walk_coast(cenlon, cenlat, degpp, ccx, ccy, [&](int x1, int y1, int x2, int y2) {
+    walk_coast(WORLD_MAP, (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0])), true, cenlon, cenlat, degpp, ccx, ccy,
+               [&](int x1, int y1, int x2, int y2) {
         int ya = y1 < y2 ? y1 : y2, yb = y1 < y2 ? y2 : y1;
         if (yb <= my0 || ya >= my0 + mh) return;
         if (ya < my0) ya = my0;
@@ -191,8 +213,19 @@ static void view_map(int top, int h, int y0)
             if (xb > xa) d.fillRect(xa, my0 + r, xb - xa + 1, 1, MAP_LAND);
         }
     }
+    // Country borders (amber) under the coastline, from x4 in: at world zoom they
+    // would only alias into noise, and the landmass shapes already read fine.
+    if (span <= 90.0f) {
+        walk_coast(BORDER_MAP, (int)(sizeof(BORDER_MAP) / sizeof(BORDER_MAP[0])), false, cenlon, cenlat, degpp, ccx, ccy,
+                   [&](int x1, int y1, int x2, int y2) {
+            if (x1 < x0 - 40 || x1 > x0 + mw + 40 || x2 < x0 - 40 || x2 > x0 + mw + 40) return;
+            if (y1 < my0 - 40 || y1 > my0 + mh + 40 || y2 < my0 - 40 || y2 > my0 + mh + 40) return;
+            d.drawLine(x1, y1, x2, y2, MAP_BORDER);
+        });
+    }
     // Coastline outline on top of the fill.
-    walk_coast(cenlon, cenlat, degpp, ccx, ccy, [&](int x1, int y1, int x2, int y2) {
+    walk_coast(WORLD_MAP, (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0])), true, cenlon, cenlat, degpp, ccx, ccy,
+               [&](int x1, int y1, int x2, int y2) {
         if (x1 < x0 - 40 || x1 > x0 + mw + 40 || x2 < x0 - 40 || x2 > x0 + mw + 40) return;
         if (y1 < my0 - 40 || y1 > my0 + mh + 40 || y2 < my0 - 40 || y2 > my0 + mh + 40) return;
         d.drawLine(x1, y1, x2, y2, MAP_COAST);
