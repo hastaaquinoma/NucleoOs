@@ -30,6 +30,8 @@ static int s_zoom;
 static float s_globe_rot;
 static uint32_t s_globe_selkey;   // selected satellite (sys+prn), 0 = none
 static int s_hint_view = -1;
+static int s_drawn_view = -1;      // last view draw() painted (globe same-view frames skip the clear)
+static uint32_t s_globe_panel_hash;   // panel/legend content hash: unchanged panel is not repainted
 static bool s_globe_auto = true;
 static int64_t s_last_rot_us;
 static void globe_center(float *clon, float *clat)
@@ -106,7 +108,7 @@ static uint32_t state_key(void)
             break;
         case V_GLOBE: {
             float clon, clat; globe_center(&clon, &clat);
-            mix((uint32_t)llround(clon)); mix((uint32_t)llround(clat));   // 1deg buckets: 2 repaints/s at 2deg/s spin (render is fast now)
+            mix((uint32_t)llround(clon * 2.0f)); mix((uint32_t)llround(clat));   // 0.5deg buckets: up to 5 synced repaints/s while AUTO
             mix(s_globe_auto ? 1u : 0u);
             mix((uint32_t)st.sats_view); mix((uint32_t)st.sats_used);
             mix(s_globe_selkey);
@@ -173,7 +175,10 @@ static bool poll(void)
             return true;
         }
     }
-    if (!app_ui_frame_due(&s_last_draw_us, 2)) return false;   // state check at 2 Hz (cheap)
+    {   // AUTO globe spin refreshes at 5 fps (synced steps); everything else checks at 2 Hz
+        int fps = (s_view == V_GLOBE && s_globe_auto) ? 5 : 2;
+        if (!app_ui_frame_due(&s_last_draw_us, fps)) return false;
+    }
     uint32_t k = state_key();
     if (s_key_set && k == s_last_key) return false;            // nothing visible changed: no repaint, no blink
     s_last_key = k; s_key_set = true;
@@ -420,17 +425,21 @@ struct GlobeProj {
     }
     float cosc_at(float dl_deg, float lat_deg) const
     {
-        float phi = lat_deg * 0.0174533f, dl = dl_deg * 0.0174533f;
-        return s1 * sinf(phi) + c1 * cosf(phi) * cosf(dl);
+        float sp, cp, sd, cd;
+        sincosf(lat_deg * 0.0174533f, &sp, &cp);
+        sincosf(dl_deg * 0.0174533f, &sd, &cd);
+        (void)sd;
+        return s1 * sp + c1 * cp * cd;
     }
     // Project lon/lat; returns cosc (visible iff > 0). x/y written regardless.
     float project(float lon, float lat, int &x, int &y) const
     {
-        float phi = lat * 0.0174533f, dl = wrap180(lon - clon) * 0.0174533f;
-        float sp = sinf(phi), cp = cosf(phi);
-        float cosc = s1 * sp + c1 * cp * cosf(dl);
-        x = cx + (int)(R * cp * sinf(dl));
-        y = cy - (int)(R * (c1 * sp - s1 * cp * cosf(dl)));
+        float sp, cp, sd, cd;
+        sincosf(lat * 0.0174533f, &sp, &cp);
+        sincosf(wrap180(lon - clon) * 0.0174533f, &sd, &cd);
+        float cosc = s1 * sp + c1 * cp * cd;
+        x = cx + (int)(R * cp * sd);
+        y = cy - (int)(R * (c1 * sp - s1 * cp * cd));
         return cosc;
     }
     // Limb-clipped pixel segment for a lon/lat pair; false when off-globe/degenerate.
@@ -501,7 +510,7 @@ static void walk_globe(const int16_t *tab, int vals, bool close_ring, const Glob
         plon = lon; plat = lat; px = x; py = y; pcosc = cosc;
     };
     auto consider = [&](float lon, float lat) {
-        if (pen && fabsf(GlobeProj::wrap180(lon - plon)) < 1.5f && fabsf(lat - plat) < 1.5f)
+        if (pen && fabsf(GlobeProj::wrap180(lon - plon)) < 2.2f && fabsf(lat - plat) < 2.2f)
             return;   // sub-pixel at this disc radius: skip the trig entirely
         int x, y;
         float cc = gp.project(lon, lat, x, y);
@@ -633,8 +642,21 @@ static void view_globe(int top, int h, int y0)
     if (seen && st.fix) {
         float phi0 = (float)st.lat_deg * 0.0174533f, lam0 = (float)st.lon_deg * 0.0174533f;
         ns = globe_sat_list(sorted);
+        // Panel/legend repaint only when their content hash changes (text repainted
+        // every frame in direct-draw mode shimmers; an unchanged panel stays put).
+        uint32_t ph = 2166136261u;
+        auto pmix = [&](uint32_t v) { ph ^= v * 16777619u; };
+        pmix((uint32_t)ns); pmix((uint32_t)st.sats_used); pmix(s_globe_selkey);
+        pmix(s_globe_auto ? 1u : 0u);
+        for (int i = 0; i < ns; i++) {
+            pmix(sorted[i].prn); pmix((uint32_t)(sorted[i].elev + 256)); pmix(sorted[i].snr / 3);
+            pmix((uint8_t)sorted[i].sys[0]); pmix((uint8_t)sorted[i].sys[1]); pmix(sorted[i].used ? 1u : 0u);
+        }
+        const bool do_panel = (ph != s_globe_panel_hash);
+        if (do_panel) s_globe_panel_hash = ph;
         // constellation legend (left strip): colour chip + count per system present
-        {
+        if (do_panel) {
+            d.fillRect(x0, my0, 26, mh, BG);
             static const char *SYS5[5] = { "GP", "GL", "GA", "BD", "GQ" };
             int ly = my0 + 2;
             d.setTextSize(1); d.setTextColor(FG, BG); d.setCursor(x0 + 2, ly); d.print("SAT");
@@ -715,6 +737,7 @@ static void view_globe(int top, int h, int y0)
             if (gp.project(slon, slat, x, y) <= 0.0f) continue;
             char lb[8];
             snprintf(lb, sizeof(lb), "%s%d", sorted[i].sys, sorted[i].prn);
+            if (x + 3 + (int)strlen(lb) * 6 > bx + 96 || y - 3 < by || y + 8 > by + 96) continue;   // inside the blit: next frame erases it
             d.setTextColor(sys_color(sorted[i].sys));
             d.setCursor(x + 3, y - 3); d.print(lb);
         }
@@ -725,13 +748,16 @@ static void view_globe(int top, int h, int y0)
             if (gp.project(slon, slat, x, y) > 0.0f) {
                 char lb[10];
                 snprintf(lb, sizeof(lb), "%s%d", sel->sys, sel->prn);
-                d.setTextColor(0xFFFF);
-                d.setCursor(x + 7, y - 4); d.print(lb);
+                if (x + 7 + (int)strlen(lb) * 6 <= bx + 96 && y - 4 >= by && y + 8 <= by + 96) {
+                    d.setTextColor(0xFFFF);
+                    d.setCursor(x + 7, y - 4); d.print(lb);
+                }
             }
         }
         // right panel: satellite list (5 rows) + selected-satellite data below
-        {
+        if (do_panel) {
             int px = x0 + 118;
+            d.fillRect(px - 2, my0 - 1, (x0 + mw) - px + 3, mh + 2, BG);
             d.setTextSize(1); d.setTextColor(FG, BG); d.setCursor(px, my0 + 1);
             d.print("SATS ^v");
             const int PROWS = 5;
@@ -890,7 +916,12 @@ static void draw(void)
                   "ENTER zoom+  \xe2\x8c\xab zoom-  tab Ansicht esc zurueck"));
     }
     int top = nucleo_app_content_top(), h = nucleo_app_content_height();
-    d.fillRect(0, top, W, h, BG);
+    // Globe same-view frames skip the clear: the disc blits atomically over the old
+    // one, and clearing first would blank the screen for the whole ~70ms render
+    // (the perceived continuous blink). Panel/legend areas erase themselves when
+    // they do repaint; everything else in the blit bbox is BG-filled in-buffer.
+    if (s_view != V_GLOBE || s_drawn_view != V_GLOBE) d.fillRect(0, top, W, h, BG);
+    s_drawn_view = s_view;
     char rt[40];
     nucleo_gps_state_t st; bool seen = nucleo_gps_get(&st);
     if (s_view == V_GLOBE)
