@@ -61,6 +61,60 @@ static void fmt_coord(double v, bool lat, char *b, size_t n)
     snprintf(b, n, "%d\xc2\xb0 %05.2f' %c", deg, mins, hemi);   // degree sign as UTF-8
 }
 
+// Visible-change key: the poll checks state at 2 Hz but only requests a redraw when
+// something the screen actually shows has changed. Without this the app repainted
+// the whole map every 500 ms - and in direct-draw mode (no canvas after a tight
+// boot) every repaint visibly blinks because the fill paints progressively.
+// Each field is quantised to the precision its view displays, so standstill GPS
+// jitter (alt +-0.1 m, SNR noise) does not trigger repaints either.
+static uint32_t s_last_key;
+static bool s_key_set;
+static uint32_t state_key(void)
+{
+    uint32_t h = 2166136261u;
+    auto mix = [&](uint32_t v) { h ^= v * 16777619u; };
+    mix((uint32_t)s_view);
+    nucleo_gps_state_t st;
+    bool seen = nucleo_gps_get(&st);
+    mix(seen ? 1u : 0u); mix(st.fix ? 1u : 0u);
+    switch (s_view) {
+        case V_MAP:
+            mix((uint32_t)s_zoom); mix((uint32_t)st.sats_view);
+            if (st.fix) {   // 0.01' units = the precision fmt_coord prints
+                mix((uint32_t)llround(st.lat_deg * 5400.0));
+                mix((uint32_t)llround(st.lon_deg * 5400.0));
+                mix((uint32_t)llround(st.alt_m));
+            }
+            break;
+        case V_SKY: {
+            nucleo_gps_sat_t sats[48];
+            int ns = nucleo_gps_sats(sats, 48);
+            mix((uint32_t)ns); mix((uint32_t)st.sats_used);
+            for (int i = 0; i < ns; i++) {   // SNR excluded: it jitters every second
+                mix(sats[i].prn); mix((uint32_t)(sats[i].elev + 256));
+                mix((uint32_t)sats[i].azim); mix(sats[i].sys[0]); mix(sats[i].sys[1]);
+                mix(sats[i].used ? 1u : 0u);
+            }
+            break;
+        }
+        case V_DATA:
+            mix((uint32_t)llround(st.lat_deg * 5400.0));
+            mix((uint32_t)llround(st.lon_deg * 5400.0));
+            mix((uint32_t)llround(st.alt_m));
+            mix((uint32_t)llround(st.speed_kmh));
+            mix((uint32_t)st.sats_used); mix((uint32_t)st.sats_view);
+            mix((uint32_t)(st.hdop * 2.0f));
+            mix((uint32_t)(st.hour * 3600 + st.min * 60 + st.sec / 5));   // clock in 5 s buckets
+            break;
+        default:   // V_LORA
+            mix(nucleo_lora_tx_count()); mix(nucleo_lora_rx_count());
+            for (const char *s = s_lora_last; *s; s++) mix((uint8_t)*s);
+            for (const char *s = s_lora_status; *s; s++) mix((uint8_t)*s);
+            break;
+    }
+    return h;
+}
+
 static bool poll(void)
 {
     // LoRa view: keep a short receive window open so packets show up live.
@@ -72,10 +126,14 @@ static bool poll(void)
                 s_lora_last[o++] = (buf[i] >= 32 && buf[i] < 127) ? (char)buf[i] : '.';
             s_lora_last[o] = 0;
             s_last_draw_us = 0;
+            s_key_set = false;   // new packet text: draw() re-syncs the key when it paints
             return true;
         }
     }
-    if (!app_ui_frame_due(&s_last_draw_us, 2)) return false;   // ~2 fps refresh is plenty for GNSS
+    if (!app_ui_frame_due(&s_last_draw_us, 2)) return false;   // state check at 2 Hz (cheap)
+    uint32_t k = state_key();
+    if (s_key_set && k == s_last_key) return false;            // nothing visible changed: no repaint, no blink
+    s_last_key = k; s_key_set = true;
     return true;
 }
 
@@ -374,6 +432,7 @@ static void draw(void)
         case V_DATA: view_data(top, h, y0); break;
         default:     view_lora(top, h, y0); break;
     }
+    s_last_key = state_key(); s_key_set = true;   // what is on screen now is the reference
 }
 
 // ---- input --------------------------------------------------------------------------------------
@@ -446,6 +505,7 @@ static void enter(void)
     s_view = V_MAP;
     s_zoom = 0;
     s_last_draw_us = 0;
+    s_key_set = false;   // force a first paint even if the state matches an older session
     nucleo_gps_init();   // idempotent: starts the UART task if the boot skipped it (e.g. solo)
     nucleo_lora_init(NULL, nucleo_kbd_i2c_bus());   // idempotent; enables the PI4IOE RF switch
     nucleo_app_set_hint(TR5("INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc esci",
