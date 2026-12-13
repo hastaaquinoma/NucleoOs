@@ -105,16 +105,16 @@ static uint32_t state_key(void)
             break;
         case V_GLOBE: {
             float clon, clat; globe_center(&clon, &clat);
-            mix((uint32_t)llround(clon)); mix((uint32_t)llround(clat));
+            mix((uint32_t)llround(clon / 2.0f)); mix((uint32_t)llround(clat));   // 2deg rotation buckets: ~1 repaint/s while spinning
             mix(s_globe_auto ? 1u : 0u);
             mix((uint32_t)st.sats_view); mix((uint32_t)st.sats_used);
             mix(s_globe_selkey);
             nucleo_gps_sat_t gsats[48];
             int gns = nucleo_gps_sats(gsats, 48);
             mix((uint32_t)gns);
-            for (int i = 0; i < gns; i++) {
-                mix(gsats[i].prn); mix((uint32_t)(gsats[i].elev + 256));
-                mix((uint32_t)gsats[i].azim); mix(gsats[i].used ? 1u : 0u);
+            for (int i = 0; i < gns; i++) {   // 4deg buckets: satellite drift alone rarely repaints a paused globe
+                mix(gsats[i].prn); mix((uint32_t)(gsats[i].elev / 4));
+                mix((uint32_t)(gsats[i].azim / 4)); mix(gsats[i].used ? 1u : 0u);
             }
             break;
         }
@@ -196,6 +196,7 @@ static bool poll(void)
 #define MAP_MAXCROSS 72
 static int16_t s_cross[MAP_MAXROWS][MAP_MAXCROSS];
 static uint8_t s_cross_n[MAP_MAXROWS];
+static uint16_t s_glb[96 * 96];   // globe disc offscreen (one pushImage burst, no progressive blink)
 
 // Walk every segment of a deg x10 pair table once under the current view window
 // (centre cenlon/cenlat, degpp degrees per pixel, pixel centre ccx/ccy), invoking
@@ -531,25 +532,62 @@ static void view_globe(int top, int h, int y0)
     int cx = x0 + 68, cy = my0 + mh / 2;   // disc left-of-centre: room for the satellite panel
     GlobeProj gp(clon, clat, R, cx, cy);
 
-    d.fillCircle(cx, cy, R, MAP_OCEAN);
+    // The disc is rendered into a RAM buffer and blitted once with pushImage: in
+    // direct-draw mode drawing thousands of segments straight to the panel paints
+    // progressively and blinks badly at rotation speed; one burst does not.
+    const int bx = cx - 48, by = cy - 48;   // buffer covers [bx,bx+96) x [by,by+96)
+    auto put = [&](int x, int y, unsigned short col) {
+        int lx = x - bx, ly = y - by;
+        if (lx >= 0 && lx < 96 && ly >= 0 && ly < 96) s_glb[ly * 96 + lx] = col;
+    };
+    auto buf_line = [&](int x1, int y1, int x2, int y2, unsigned short col) {
+        int dx = abs(x2 - x1), sx = x1 < x2 ? 1 : -1;
+        int dy = -abs(y2 - y1), sy = y1 < y2 ? 1 : -1;
+        int err = dx + dy;
+        for (;;) {
+            put(x1, y1, col);
+            if (x1 == x2 && y1 == y2) break;
+            int e2 = 2 * err;
+            if (e2 >= dy) { err += dy; x1 += sx; }
+            if (e2 <= dx) { err += dx; y1 += sy; }
+        }
+    };
+    auto buf_circle = [&](int x, int y, int r, unsigned short col) {
+        int steps = r * 4 + 8;
+        for (int i = 0; i < steps; i++) {
+            float a = 6.2831853f * i / steps;
+            put(x + (int)(r * cosf(a)), y + (int)(r * sinf(a)), col);
+        }
+    };
+    auto buf_fillcirc = [&](int x, int y, int r, unsigned short col) {
+        for (int dy = -r; dy <= r; dy++) {
+            int hw = (int)sqrtf((float)(r * r - dy * dy));
+            for (int dx = -hw; dx <= hw; dx++) put(x + dx, y + dy, col);
+        }
+    };
+    for (int i = 0; i < 96 * 96; i++) s_glb[i] = BG;   // corners match the cleared screen
+    for (int dy = -R; dy <= R; dy++) {   // ocean disc
+        int hw = (int)sqrtf((float)(R * R - dy * dy));
+        for (int dx = -hw; dx <= hw; dx++) put(cx + dx, cy + dy, MAP_OCEAN);
+    }
     // graticule on the sphere: meridians/parallels every 30 deg, short steps near the limb
     for (int lon = -180; lon < 180; lon += 30)
         for (int lat = -80; lat < 80; lat += 5) {
             int x1, y1, x2, y2;
             if (gp.seg((float)lon, (float)lat, (float)lon, (float)lat + 5.0f, x1, y1, x2, y2))
-                d.drawLine(x1, y1, x2, y2, MAP_GRAT);
+                buf_line(x1, y1, x2, y2, MAP_GRAT);
         }
     for (int lat = -60; lat <= 60; lat += 30)
         for (int lon = -180; lon < 180; lon += 5) {
             int x1, y1, x2, y2;
             if (gp.seg((float)lon, (float)lat, (float)lon + 5.0f, (float)lat, x1, y1, x2, y2))
-                d.drawLine(x1, y1, x2, y2, MAP_GRAT);
+                buf_line(x1, y1, x2, y2, MAP_GRAT);
         }
     // borders, then coastline
     walk_globe(BORDER_MAP, (int)(sizeof(BORDER_MAP) / sizeof(BORDER_MAP[0])), false, gp,
-               [&](int x1, int y1, int x2, int y2) { d.drawLine(x1, y1, x2, y2, MAP_BORDER); });
+               [&](int x1, int y1, int x2, int y2) { buf_line(x1, y1, x2, y2, MAP_BORDER); });
     walk_globe(WORLD_MAP, (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0])), true, gp,
-               [&](int x1, int y1, int x2, int y2) { d.drawLine(x1, y1, x2, y2, MAP_COAST); });
+               [&](int x1, int y1, int x2, int y2) { buf_line(x1, y1, x2, y2, MAP_COAST); });
 
     nucleo_gps_sat_t sorted[48];
     int ns = 0;
@@ -574,6 +612,9 @@ static void view_globe(int top, int h, int y0)
                 d.setTextColor(FG, BG); d.setCursor(x0 + 11, ly); d.print(sb);
                 ly += 10;
             }
+            char ub[8];
+            snprintf(ub, sizeof(ub), "U%d", st.sats_used);
+            d.setTextColor(FG, BG); d.setCursor(x0 + 2, ly); d.print(ub);
         }
         // dots for every satellite in view of the sky
         for (int i = 0; i < ns; i++) {
@@ -584,14 +625,53 @@ static void view_globe(int top, int h, int y0)
             unsigned short col = sys_color(sorted[i].sys);
             int rad = 1 + sorted[i].snr / 30; if (rad > 2) rad = 2;
             if (sorted[i].used) {
-                d.drawCircle(x, y, rad + 1, 0xFFFF);
-                d.fillCircle(x, y, rad, col);
-            } else d.fillCircle(x, y, rad, dim_color(col, 55));
+                buf_circle(x, y, rad + 1, 0xFFFF);
+                buf_fillcirc(x, y, rad, col);
+            } else buf_fillcirc(x, y, rad, dim_color(col, 55));
             if (sat_key(&sorted[i]) == s_globe_selkey) sel = &sorted[i], sel_idx = i;
         }
-        // labels on the five highest satellites (system + PRN, satellite colour)
+        if (sel) {
+            float slon, slat;
+            sat_lonlat(sel, phi0, lam0, slon, slat);
+            // dashed great-circle arc observer -> selected satellite
+            {
+                float v1[3], v2[3];
+                float p1 = phi0, l1 = lam0;
+                v1[0] = cosf(p1) * cosf(l1); v1[1] = cosf(p1) * sinf(l1); v1[2] = sinf(p1);
+                float p2 = slat * 0.0174533f, l2 = slon * 0.0174533f;
+                v2[0] = cosf(p2) * cosf(l2); v2[1] = cosf(p2) * sinf(l2); v2[2] = sinf(p2);
+                float plon = (float)st.lon_deg, plat = (float)st.lat_deg;
+                for (int i = 1; i <= 16; i++) {
+                    float tt = i / 16.0f;
+                    float vx = v1[0] + (v2[0] - v1[0]) * tt, vy = v1[1] + (v2[1] - v1[1]) * tt, vz = v1[2] + (v2[2] - v1[2]) * tt;
+                    float n = sqrtf(vx * vx + vy * vy + vz * vz);
+                    float la = asinf(vz / n) / 0.0174533f, lo = atan2f(vy, vx) / 0.0174533f;
+                    int x1, y1, x2, y2;
+                    if (gp.seg(plon, plat, lo, la, x1, y1, x2, y2) && (i % 2 == 0))
+                        buf_line(x1, y1, x2, y2, 0xFFFF);
+                    plon = lo; plat = la;
+                }
+            }
+            int x, y;
+            if (gp.project(slon, slat, x, y) > 0.0f) {
+                buf_circle(x, y, 6, 0xFFFF);
+                buf_line(x - 8, y, x - 6, y, 0xFFFF); buf_line(x + 6, y, x + 8, y, 0xFFFF);
+                buf_line(x, y - 8, x, y - 6, 0xFFFF); buf_line(x, y + 6, x, y + 8, 0xFFFF);
+            }
+        }
+        // observer: white diamond + red centre
+        int ox, oy;
+        if (gp.project((float)st.lon_deg, (float)st.lat_deg, ox, oy) > 0.0f) {
+            buf_line(ox, oy - 4, ox + 4, oy, 0xFFFF); buf_line(ox + 4, oy, ox, oy + 4, 0xFFFF);
+            buf_line(ox, oy + 4, ox - 4, oy, 0xFFFF); buf_line(ox - 4, oy, ox, oy - 4, 0xFFFF);
+            buf_fillcirc(ox, oy, 1, C_RED);
+        }
+        buf_circle(cx, cy, R, dim_color(MAP_COAST, 45));   // limb
+        d.pushImage(bx, by, 96, 96, (const lgfx::rgb565_t *)s_glb);   // one burst: no progressive blink
+
+        // labels on the eight highest satellites (system + PRN, satellite colour)
         d.setTextSize(1);
-        for (int i = 0; i < ns && i < 3; i++) {   // top-3 labelled (more would just collide)
+        for (int i = 0; i < ns && i < 8; i++) {
             float slon, slat;
             sat_lonlat(&sorted[i], phi0, lam0, slon, slat);
             int x, y;
@@ -601,34 +681,23 @@ static void view_globe(int top, int h, int y0)
             d.setTextColor(sys_color(sorted[i].sys));
             d.setCursor(x + 3, y - 3); d.print(lb);
         }
-        // selected satellite: big ring + label (it may be behind the limb: panel still marks it)
-        if (sel) {
+        if (sel) {   // selected label over the blit
             float slon, slat;
             sat_lonlat(sel, phi0, lam0, slon, slat);
             int x, y;
             if (gp.project(slon, slat, x, y) > 0.0f) {
-                d.drawCircle(x, y, 6, 0xFFFF);
-                d.drawLine(x - 8, y, x - 6, y, 0xFFFF); d.drawLine(x + 6, y, x + 8, y, 0xFFFF);
-                d.drawLine(x, y - 8, x, y - 6, 0xFFFF); d.drawLine(x, y + 6, x, y + 8, 0xFFFF);
                 char lb[10];
                 snprintf(lb, sizeof(lb), "%s%d", sel->sys, sel->prn);
                 d.setTextColor(0xFFFF);
                 d.setCursor(x + 7, y - 4); d.print(lb);
             }
         }
-        // observer: white diamond + red centre
-        int ox, oy;
-        if (gp.project((float)st.lon_deg, (float)st.lat_deg, ox, oy) > 0.0f) {
-            d.drawLine(ox, oy - 4, ox + 4, oy, 0xFFFF); d.drawLine(ox + 4, oy, ox, oy + 4, 0xFFFF);
-            d.drawLine(ox, oy + 4, ox - 4, oy, 0xFFFF); d.drawLine(ox - 4, oy, ox, oy - 4, 0xFFFF);
-            d.fillCircle(ox, oy, 1, C_RED);
-        }
-        // right panel: satellite list (7 rows, window follows the selection)
+        // right panel: satellite list (5 rows) + selected-satellite data below
         {
             int px = x0 + 118;
             d.setTextSize(1); d.setTextColor(FG, BG); d.setCursor(px, my0 + 1);
             d.print("SATS ^v");
-            const int PROWS = 5;   // 5 rows + selected-sat footer must fit the 91px panel height
+            const int PROWS = 5;
             int start = 0;
             if (sel_idx >= PROWS) start = sel_idx - 2;
             if (ns > PROWS && start > ns - PROWS) start = ns - PROWS;
@@ -638,17 +707,19 @@ static void view_globe(int top, int h, int y0)
                 const nucleo_gps_sat_t *s = &sorted[start + r];
                 bool issel = (sel_idx == start + r);
                 char rb[24];
-                snprintf(rb, sizeof(rb), "%s%02d %2d\xc2\xb0", s->sys, s->prn, s->elev);
+                snprintf(rb, sizeof(rb), "%s%02d %2d\xc2\xb0%2d", s->sys, s->prn, s->elev, s->snr);
                 d.setTextColor(issel ? 0xFFFF : sys_color(s->sys), BG);
                 if (issel) { d.setCursor(px, ry); d.print(">"); }
                 d.setCursor(px + 7, ry); d.print(rb);
                 ry += 10;
             }
-            if (sel) {   // full data of the selected satellite under the list
+            if (sel) {
+                const char *band = !strncmp(sel->sys, "GP", 2) ? "L1" : !strncmp(sel->sys, "GL", 2) ? "G1"
+                                 : !strncmp(sel->sys, "GA", 2) ? "E1" : !strncmp(sel->sys, "BD", 2) ? "B1" : "L1";
                 char fb[32];
                 int fy = my0 + mh - 33;
                 d.setTextColor(0xFFFF, BG);
-                snprintf(fb, sizeof(fb), "%s%02d %s", sel->sys, sel->prn, sel->used ? "USED" : "---");
+                snprintf(fb, sizeof(fb), "%s%02d %s %s", sel->sys, sel->prn, sel->used ? "USED" : "---", band);
                 d.setCursor(px, fy); d.print(fb);
                 snprintf(fb, sizeof(fb), "EL%3d AZ%3d", sel->elev, sel->azim);
                 d.setCursor(px, fy + 11); d.print(fb);
@@ -656,8 +727,10 @@ static void view_globe(int top, int h, int y0)
                 d.setCursor(px, fy + 22); d.print(fb);
             }
         }
+    } else {
+        buf_circle(cx, cy, R, dim_color(MAP_COAST, 45));   // limb
+        d.pushImage(bx, by, 96, 96, (const lgfx::rgb565_t *)s_glb);
     }
-    d.drawCircle(cx, cy, R, dim_color(MAP_COAST, 45));   // limb
 
     d.setTextSize(1); d.setTextColor(FG, BG);
     char b[48];
