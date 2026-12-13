@@ -3,6 +3,9 @@
 // lands on host RX = GPIO15, GPS_RX on host TX = GPIO13 (115200 8N1).
 #include "nucleo_gps.h"
 #include "nucleo_extdisp.h"   // nucleo_extdisp_active(): EXT display may own G13/G15
+#include "nucleo_board.h"     // NUCLEO_SD_MOUNT
+#include "nucleo_storage.h"   // mounted check for the CSV log
+#include <sys/stat.h>         // mkdir/stat for /data/gps
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -27,6 +30,94 @@ static int                s_nsats;
 static int64_t            s_last_ms;      // esp_timer ms of the last valid sentence (0 = never)
 static SemaphoreHandle_t  s_lock;
 static bool               s_started;
+
+// ---- satellite CSV log (see nucleo_gps_csv_status_t in the header) ------------------------------
+static bool               s_csv_enabled = true;
+static int                s_csv_interval_s = 10;
+static uint32_t           s_csv_rows;
+static char               s_csv_path[64] = "";
+static SemaphoreHandle_t  s_csv_wake;   // given by csv_set to re-time the loop at once
+
+static void csv_write_pass(void)
+{
+    if (!nucleo_storage_info()->mounted) return;
+    nucleo_gps_state_t st;
+    if (!nucleo_gps_get(&st) || !st.present) return;      // no live sentences: nothing to log
+    nucleo_gps_sat_t sats[GPS_MAX_SATS];
+    int ns = nucleo_gps_sats(sats, GPS_MAX_SATS);
+
+    char path[64];
+    if (st.fix && st.year >= 2024)
+        snprintf(path, sizeof(path), NUCLEO_SD_MOUNT "/data/gps/satlog-%04d%02d%02d.csv", st.year, st.month, st.day);
+    else
+        snprintf(path, sizeof(path), NUCLEO_SD_MOUNT "/data/gps/satlog-boot.csv");
+
+    mkdir(NUCLEO_SD_MOUNT "/data", 0775);
+    mkdir(NUCLEO_SD_MOUNT "/data/gps", 0775);
+
+    struct stat sb;
+    bool exists = stat(path, &sb) == 0;
+    if (exists && sb.st_size > 8 * 1024 * 1024) {   // rotate: keep one previous file
+        char bak[80];
+        snprintf(bak, sizeof(bak), "%s.1", path);
+        remove(bak);
+        rename(path, bak);
+        exists = false;
+        ESP_LOGW(TAG, "satlog rotated at %.1f MB -> %s", sb.st_size / 1048576.0, bak);
+    }
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    if (!exists)
+        fputs("utc,sys,prn,elev_deg,azim_deg,snr_dbhz,used,fix,lat,lon,alt_m,sats_used,sats_view,hdop,speed_kmh,course_deg\n", f);
+    char utc[24];
+    snprintf(utc, sizeof(utc), "%04d-%02d-%02dT%02d:%02d:%02dZ", st.year, st.month, st.day, st.hour, st.min, st.sec);
+    if (ns == 0) {
+        fprintf(f, "%s,-,0,0,0,0,0,%d,%.7f,%.7f,%.1f,%d,%d,%.1f,%.1f,%.0f\n", utc, st.fix ? 1 : 0,
+                st.lat_deg, st.lon_deg, (double)st.alt_m, st.sats_used, st.sats_view,
+                (double)st.hdop, (double)st.speed_kmh, (double)st.course_deg);
+        s_csv_rows++;
+    } else {
+        for (int i = 0; i < ns; i++) {
+            fprintf(f, "%s,%s,%d,%d,%d,%d,%d,%d,%.7f,%.7f,%.1f,%d,%d,%.1f,%.1f,%.0f\n", utc,
+                    sats[i].sys, sats[i].prn, sats[i].elev, sats[i].azim, sats[i].snr, sats[i].used ? 1 : 0,
+                    st.fix ? 1 : 0, st.lat_deg, st.lon_deg, (double)st.alt_m, st.sats_used, st.sats_view,
+                    (double)st.hdop, (double)st.speed_kmh, (double)st.course_deg);
+            s_csv_rows++;
+        }
+    }
+    fclose(f);   // flush to the SD every epoch: a power cut loses at most one interval
+    snprintf(s_csv_path, sizeof(s_csv_path), "%s", path);
+}
+
+static void csv_task(void *arg)
+{
+    (void)arg;
+    while (1) {
+        xSemaphoreTake(s_csv_wake, pdMS_TO_TICKS(s_csv_interval_s * 1000));   // timeout = due; wake = reconfigured
+        if (s_csv_enabled) csv_write_pass();
+    }
+}
+
+void nucleo_gps_csv_status(nucleo_gps_csv_status_t *out)
+{
+    if (!out) return;
+    out->enabled = s_csv_enabled;
+    out->interval_s = s_csv_interval_s;
+    out->rows = s_csv_rows;
+    snprintf(out->path, sizeof(out->path), "%s", s_csv_path);
+}
+
+esp_err_t nucleo_gps_csv_set(bool enabled, int interval_s)
+{
+    s_csv_enabled = enabled;
+    if (interval_s > 0) {
+        if (interval_s < 1) interval_s = 1;
+        if (interval_s > 3600) interval_s = 3600;
+        s_csv_interval_s = interval_s;
+    }
+    if (s_csv_wake) xSemaphoreGive(s_csv_wake);
+    return ESP_OK;
+}
 
 // ---- small parse helpers ---------------------------------------------------------------------------
 static int hexv(char c)
@@ -128,10 +219,12 @@ static void parse_line(char *line)
             s_st.speed_kmh = (float)(atof(T(7)) * 1.852);
             s_st.course_deg = (float)atof(T(8));
         }
-        const char *d = T(9);
+        const char *d = T(9);   // ddmmyy: fixed 2-digit fields (atoi() would read the whole token)
         if (strlen(d) >= 6) {
-            int yy = atoi(d + 4);
-            s_st.day = atoi(d); s_st.month = atoi(d + 2); s_st.year = (yy >= 80 ? 1900 : 2000) + yy;
+            int dd = (d[0] - '0') * 10 + (d[1] - '0');
+            int mm = (d[2] - '0') * 10 + (d[3] - '0');
+            int yy = (d[4] - '0') * 10 + (d[5] - '0');
+            s_st.day = dd; s_st.month = mm; s_st.year = (yy >= 80 ? 1900 : 2000) + yy;
         }
     } else if (!strcmp(type, "GSA") && n >= 18) {
         // tokens 3..14 = PRNs in use; then PDOP/HDOP/VDOP
@@ -196,6 +289,8 @@ esp_err_t nucleo_gps_init(void)
     }
     if (e != ESP_OK) { ESP_LOGW(TAG, "UART2 init failed: %s", esp_err_to_name(e)); return e; }
     if (xTaskCreate(gps_task, "nucleo_gps", 4096, NULL, 5, NULL) != pdPASS) return ESP_ERR_NO_MEM;
+    if (!s_csv_wake) s_csv_wake = xSemaphoreCreateBinary();
+    if (s_csv_wake) xTaskCreate(csv_task, "nucleogpscsv", 4096, NULL, 3, NULL);   // best-effort
     s_started = true;
     ESP_LOGI(TAG, "GNSS UART2 up (TX G%d / RX G%d, 115200)", GPS_PIN_TX, GPS_PIN_RX);
     return ESP_OK;
@@ -247,13 +342,44 @@ static esp_err_t gps_http_handler(httpd_req_t *req)
         o += snprintf(body + o, sizeof(body) - o, "%s{\"sys\":\"%s\",\"prn\":%d,\"elev\":%d,\"azim\":%d,\"snr\":%d,\"used\":%s}",
                       i ? "," : "", sats[i].sys, sats[i].prn, sats[i].elev, sats[i].azim, sats[i].snr,
                       sats[i].used ? "true" : "false");
-    snprintf(body + o, sizeof(body) - o, "]}");
+    {
+        nucleo_gps_csv_status_t cs;
+        nucleo_gps_csv_status(&cs);
+        snprintf(body + o, sizeof(body) - o, "],\"csv\":{\"enabled\":%s,\"interval_s\":%d,\"rows\":%lu,\"path\":\"%s\"}}",
+                 cs.enabled ? "true" : "false", cs.interval_s, (unsigned long)cs.rows, cs.path);
+    }
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, body);
 }
 
+static esp_err_t gps_log_post(httpd_req_t *req)
+{
+    nucleo_gps_csv_status_t cs;
+    nucleo_gps_csv_status(&cs);
+    bool en = cs.enabled;
+    int iv = cs.interval_s;
+    char q[64] = { 0 };
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        char v[16] = { 0 };
+        if (httpd_query_key_value(q, "enabled", v, sizeof(v)) == ESP_OK) en = atoi(v) != 0;
+        if (httpd_query_key_value(q, "interval_s", v, sizeof(v)) == ESP_OK) iv = atoi(v);
+    }
+    nucleo_gps_csv_set(en, iv);
+    nucleo_gps_csv_status(&cs);
+    char b[160];
+    snprintf(b, sizeof(b), "{\"enabled\":%s,\"interval_s\":%d,\"rows\":%lu,\"path\":\"%s\"}",
+             cs.enabled ? "true" : "false", cs.interval_s, (unsigned long)cs.rows, cs.path);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, b);
+}
+
 esp_err_t nucleo_gps_register(httpd_handle_t server)
 {
-    httpd_uri_t uri = { .uri = "/api/gps", .method = HTTP_GET, .handler = gps_http_handler, .user_ctx = NULL };
-    return httpd_register_uri_handler(server, &uri);
+    httpd_uri_t routes[] = {
+        { .uri = "/api/gps",     .method = HTTP_GET,  .handler = gps_http_handler, .user_ctx = NULL },
+        { .uri = "/api/gps/log", .method = HTTP_POST, .handler = gps_log_post,     .user_ctx = NULL },
+    };
+    for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++)
+        httpd_register_uri_handler(server, &routes[i]);
+    return ESP_OK;
 }

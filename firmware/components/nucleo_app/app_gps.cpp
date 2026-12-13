@@ -912,6 +912,13 @@ static void view_data(int top, int h, int y0)
     snprintf(b, sizeof(b), "%.1f / %.1f / %.1f", (double)st.hdop, (double)st.pdop, (double)st.vdop); kv(8, y0 + 74, "HDOP..", b);
     snprintf(b, sizeof(b), "Q%d %lu frasi", st.fix_quality, (unsigned long)st.sentences); kv(8, y0 + 88, "FIX", b);
     snprintf(b, sizeof(b), "%02d:%02d:%02d UTC", st.hour, st.min, st.sec); kv(8, y0 + 102, "UTC", b);
+    {   // satellite CSV log state (toggle with 'c')
+        nucleo_gps_csv_status_t cs;
+        nucleo_gps_csv_status(&cs);
+        char cb[24];
+        snprintf(cb, sizeof(cb), "CSV %s %ds", cs.enabled ? "ON" : "OFF", cs.interval_s);
+        d.setTextColor(cs.enabled ? C_GREEN : MUTED, BG); d.setCursor(152, y0 + 102); d.print(cb);
+    }
 }
 
 // ---- LoRa view ------------------------------------------------------------------------------------
@@ -1314,6 +1321,14 @@ static void on_key(int key, char ch)
         // letters m/g/s/d fall through to the view switch below
     }
     if (key == NK_RIGHT) { cycle(+1); return; }
+    if (s_view == V_DATA && (ch == 'c' || ch == 'C')) {   // toggle the satellite CSV log
+        nucleo_gps_csv_status_t cs;
+        nucleo_gps_csv_status(&cs);
+        nucleo_gps_csv_set(!cs.enabled, 0);
+        s_last_draw_us = 0;
+        nucleo_app_request_draw();
+        return;
+    }
     switch (ch) {
         case 'm': case 'M': s_view = V_MAP; break;
         case 'g': case 'G': s_view = V_GLOBE; break;

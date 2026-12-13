@@ -50,7 +50,25 @@ bool nucleo_gps_get(nucleo_gps_state_t *out);
 // Copy the satellite table (GSV, per system). Returns the SATELLITE count copied (<= max).
 int nucleo_gps_sats(nucleo_gps_sat_t *out, int max);
 
-// Register GET /api/gpio-free routes: GET /api/gps (auth-gated, like the other hw APIs).
+// ---- satellite CSV log ---------------------------------------------------------------
+// Periodically (default every 10 s while a fix/sentences are present) appends one row
+// per satellite in view to /sd/data/gps/satlog-<YYYYMMDD>.csv (UTC date from the fix;
+// satlog-boot.csv before any fix): utc,sys,prn,elev_deg,azim_deg,snr_dbhz,used,fix,
+// lat,lon,alt_m,sats_used,sats_view,hdop,speed_kmh,course_deg. Files rotate at 8 MB
+// (.1 suffix keeps the previous one). Default ON; toggle from the GPS app (Datos, 'c')
+// or POST /api/gps/log?enabled=0|1&interval_s=N.
+typedef struct {
+    bool     enabled;
+    int      interval_s;
+    uint32_t rows;          // satellite rows written since boot
+    char     path[64];      // last file written ("" if none yet)
+} nucleo_gps_csv_status_t;
+
+void nucleo_gps_csv_status(nucleo_gps_csv_status_t *out);
+// interval_s <= 0 keeps the current interval; valid range clamped to 1..3600.
+esp_err_t nucleo_gps_csv_set(bool enabled, int interval_s);
+
+// Register routes: GET /api/gps, POST /api/gps/log (auth-gated, like the other hw APIs).
 esp_err_t nucleo_gps_register(httpd_handle_t server);
 
 #ifdef __cplusplus

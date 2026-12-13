@@ -351,6 +351,14 @@ static esp_err_t status_get(httpd_req_t *req)
             cJSON_AddNumberToObject(gps, "hdop", gs.hdop);
             cJSON_AddNumberToObject(gps, "age_ms", gs.age_ms);
         }
+        {
+            nucleo_gps_csv_status_t cs;
+            nucleo_gps_csv_status(&cs);
+            cJSON_AddBoolToObject(gps, "csv_enabled", cs.enabled);
+            cJSON_AddNumberToObject(gps, "csv_interval_s", cs.interval_s);
+            cJSON_AddNumberToObject(gps, "csv_rows", cs.rows);
+            cJSON_AddStringToObject(gps, "csv_path", cs.path);
+        }
         nucleo_lora_cfg_t lc; nucleo_lora_cfg_get(&lc);
         cJSON *lora = cJSON_AddObjectToObject(root, "lora");
         cJSON_AddBoolToObject(lora, "present", nucleo_lora_present());
