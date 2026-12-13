@@ -577,7 +577,8 @@ extern "C" void nucleo_register_snake(void);          // app_snake.cpp — Games
 extern "C" void nucleo_register_vs(void);             // app_vs.cpp — Games: Orde, mini vampire-survivors (Solo boot)
 extern "C" void nucleo_register_cardler(void);        // app_cardler.cpp — Games: Cardler, mini RPG (Solo boot)
 extern "C" void nucleo_register_level(void);          // app_level.cpp — Hardware (ADV-only): BMI270 bubble level
-extern "C" void nucleo_register_gps(void);            // app_gps.cpp — Tools (ADV-only): Cap LoRa-1262 GNSS map/skyplot + SX1262 LoRa test
+extern "C" void nucleo_register_gps(void);            // app_gps.cpp — Tools (ADV-only): Cap LoRa-1262 GNSS map/skyplot + SX1262 LoRA test
+extern "C" void nucleo_register_caps(void);           // app_caps.cpp — Tools (ADV-only): fitted Cap identification + NFC (ST25R3916) / Sub-1GHz (CC1101) control
 extern "C" void nucleo_register_goniometer(void);     // app_goniometer.cpp — Hardware (ADV-only): angle finder
 extern "C" void nucleo_register_pedometer(void);      // app_pedometer.cpp — Hardware (ADV-only): step counter
 extern "C" void nucleo_register_alarm(void);          // app_alarm.cpp — Hardware (ADV-only): motion alarm / anti-theft
@@ -662,6 +663,8 @@ void nucleo_app_register_builtins(void)
     if (nucleo_ui_is_adv()) { nucleo_register_level(); nucleo_register_goniometer(); nucleo_register_pedometer(); }
     // Cap LoRa-1262 (ADV EXT header): GNSS world map / satellite skyplot + LoRa radio test
     if (nucleo_ui_is_adv()) nucleo_register_gps();
+    // EXT Cap control: identifies the fitted Cap (LoRa-1262 vs CC1101+NFC) + NFC/Sub-1GHz pages
+    if (nucleo_ui_is_adv()) nucleo_register_caps();
     // Connect: the Cardputer as a peripheral or terminal of another machine (USB keyboard/disk, SSH)
     nucleo_register_usbkbd(); nucleo_register_usb(); nucleo_register_keydeck(); nucleo_register_ssh();
     // Messaging: device-to-device / mail

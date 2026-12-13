@@ -28,6 +28,7 @@
 #include "nucleo_imu.h"     // coarse motion sense (Cardputer ADV; no-op on the original) for /api/status
 #include "nucleo_gps.h"     // Cap LoRa-1262 GNSS fix + satellites for /api/status and /api/gps
 #include "nucleo_lora.h"    // SX1262 radio state for /api/status and /api/lora/*
+#include "nucleo_cap.h"     // fitted Cap kind (LoRa-1262 vs CC1101+NFC) for /api/status
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -371,6 +372,12 @@ static esp_err_t status_get(httpd_req_t *req)
         cJSON_AddNumberToObject(lora, "tx", nucleo_lora_tx_count());
         cJSON_AddNumberToObject(lora, "rx", nucleo_lora_rx_count());
         cJSON_AddNumberToObject(lora, "last_rssi", nucleo_lora_last_rssi_dbm());
+    }
+    {
+        nucleo_cap_kind_t ck = nucleo_cap_kind();
+        cJSON *cap = cJSON_AddObjectToObject(root, "cap");
+        cJSON_AddStringToObject(cap, "kind", nucleo_cap_kind_name(ck));
+        cJSON_AddNumberToObject(cap, "kind_id", (int)ck);
     }
 
     char *out = cJSON_PrintUnformatted(root);

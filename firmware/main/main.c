@@ -31,6 +31,7 @@
 #include "nucleo_imu.h"     // BMI270 tilt sensor (Cardputer ADV); no-op on the original board
 #include "nucleo_gps.h"     // Cap LoRa-1262 GNSS (ATGM336H) over UART2 on the ADV EXT header
 #include "nucleo_lora.h"    // Cap LoRa-1262 SX1262 LoRa radio over SPI2 (shared with microSD)
+#include "nucleo_cap.h"     // which Cap is fitted? (LoRa-1262 vs CC1101+NFC) - gates GNSS/LoRa init
 #include "nucleo_ble.h"     // boot-time BLE controller memory reclaim (Bluetooth OFF by default)
 #include "nucleo_log.h"
 #include "nucleo_power.h"
@@ -602,7 +603,13 @@ void app_main(void)
     if (!solo && nucleo_ir_init() != ESP_OK) // IR LED (GPIO44) via RMT; serves /api/ir/* + TV-B-Gone — not in Solo
         ESP_LOGW(TAG, "IR init failed (GPIO busy?)");
     bootmark("ir");
-    if (!solo && !sdc_install) {   // Cap LoRa-1262: GNSS UART2 task + SX1262 radio (full OS only, tuned by settings.json "cap")
+    if (!solo && !sdc_install) {   // Cap identification first: with a CC1101+NFC cap fitted, GNSS/LoRa
+                                // init must NOT run (shared CS/GPIO pins, would disturb the CC1101).
+        nucleo_cap_info_t capinfo;
+        nucleo_cap_kind_t ckind = nucleo_cap_detect(nucleo_kbd_i2c_bus(), &capinfo);
+        if (ckind == CAP_KIND_CC1101_NFC) {
+            ESP_LOGW(TAG, "Cap CC1101+NFC detected - GNSS/LoRa bring-up skipped");
+        } else {   // Cap LoRa-1262 (or none): GNSS UART2 task + SX1262 radio (full OS only, tuned by settings.json "cap")
         bool gps_en = true; float lfreq = 915.0f; int lpow = 14, lsf = 9, lbw = 125, lcr = 5, lsync = 0x34;
         nucleo_prefs_load_cap(&gps_en, &lfreq, &lpow, &lsf, &lbw, &lcr, &lsync);
         if (gps_en) {
@@ -613,6 +620,7 @@ void app_main(void)
         lc.freq_mhz = lfreq; lc.power_dbm = lpow; lc.sf = lsf; lc.bw_khz = lbw; lc.cr = lcr; lc.sync_word = lsync;
         esp_err_t le = nucleo_lora_init(&lc, nucleo_kbd_i2c_bus());   // absent module -> NOT_FOUND, boot carries on
         if (le != ESP_OK) ESP_LOGW(TAG, "LoRa init: %s (Cap LoRa-1262 not fitted?)", esp_err_to_name(le));
+        }
     }
     bootmark("cap");
     HMEM("after-network");
