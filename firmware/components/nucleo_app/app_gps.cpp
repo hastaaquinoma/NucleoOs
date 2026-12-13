@@ -10,6 +10,7 @@
 #include "nucleo_lora.h"
 #include "nucleo_kbd.h"    // ADV system I2C bus (PI4IOE RF-switch enable)
 #include "esp_timer.h"
+#include "esp_log.h"   // globe redraw timing (WARN, throttled)
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -105,7 +106,7 @@ static uint32_t state_key(void)
             break;
         case V_GLOBE: {
             float clon, clat; globe_center(&clon, &clat);
-            mix((uint32_t)llround(clon / 2.0f)); mix((uint32_t)llround(clat));   // 2deg rotation buckets: ~1 repaint/s while spinning
+            mix((uint32_t)llround(clon)); mix((uint32_t)llround(clat));   // 1deg buckets: 2 repaints/s at 2deg/s spin (render is fast now)
             mix(s_globe_auto ? 1u : 0u);
             mix((uint32_t)st.sats_view); mix((uint32_t)st.sats_used);
             mix(s_globe_selkey);
@@ -464,28 +465,63 @@ struct GlobeProj {
     }
 };
 
+// Fast globe walk: each kept point is projected ONCE (the previous version called
+// GlobeProj::seg per segment, recomputing trig for both endpoints every time -
+// roughly 8 trig calls per segment). A cheap angular pre-filter also skips points
+// closer than 1.5 deg to the last kept one: at R=42px (2.1 deg/px at disc centre)
+// they project onto the same pixel anyway. Limb crossings still bisect in lon/lat.
 template <typename F>
 static void walk_globe(const int16_t *tab, int vals, bool close_ring, const GlobeProj &gp, F &&f)
 {
     int i = 0;
     float plon = 0, plat = 0, flon = 0, flat = 0;
+    int px = 0, py = 0, fx = 0, fy = 0;
+    float pcosc = -1.0f, fcosc = -1.0f;
     bool pen = false;
-    auto seg = [&](float lon, float lat) {
-        int x1, y1, x2, y2;
-        if (gp.seg(plon, plat, lon, lat, x1, y1, x2, y2)) f(x1, y1, x2, y2);
+    auto emit_to = [&](float lon, float lat, int x, int y, float cosc) {
+        if (pcosc > 0.0f && cosc > 0.0f) {
+            if (x != px || y != py) f(px, py, x, y);
+        } else if (pcosc > 0.0f || cosc > 0.0f) {   // crosses the limb: bisect to the boundary
+            float dl1 = GlobeProj::wrap180(plon - gp.clon), dl2 = GlobeProj::wrap180(lon - gp.clon);
+            while (dl2 - dl1 > 180.0f) dl2 -= 360.0f;
+            while (dl1 - dl2 > 180.0f) dl2 += 360.0f;
+            float lo = 0.0f, hi = 1.0f;
+            for (int it = 0; it < 7; it++) {
+                float mid = (lo + hi) / 2.0f;
+                float cc = gp.cosc_at(dl1 + (dl2 - dl1) * mid, plat + (lat - plat) * mid);
+                if (pcosc > 0.0f) { if (cc > 0.0f) lo = mid; else hi = mid; }
+                else              { if (cc <= 0.0f) lo = mid; else hi = mid; }
+            }
+            float tt = pcosc > 0.0f ? lo : hi;
+            int bx2, by2;
+            gp.project(gp.clon + dl1 + (dl2 - dl1) * tt, plat + (lat - plat) * tt, bx2, by2);
+            if (pcosc > 0.0f) { if (bx2 != px || by2 != py) f(px, py, bx2, by2); }
+            else if (x != bx2 || y != by2) f(bx2, by2, x, y);
+        }
+        plon = lon; plat = lat; px = x; py = y; pcosc = cosc;
+    };
+    auto consider = [&](float lon, float lat) {
+        if (pen && fabsf(GlobeProj::wrap180(lon - plon)) < 1.5f && fabsf(lat - plat) < 1.5f)
+            return;   // sub-pixel at this disc radius: skip the trig entirely
+        int x, y;
+        float cc = gp.project(lon, lat, x, y);
+        if (!pen) {
+            flon = lon; flat = lat; fx = x; fy = y; fcosc = cc;
+            plon = lon; plat = lat; px = x; py = y; pcosc = cc;
+            pen = true;
+            return;
+        }
+        emit_to(lon, lat, x, y, cc);
     };
     while (i < vals) {
         int16_t v = tab[i++];
         if (v == 0x7FFF) {
-            if (pen && close_ring) seg(flon, flat);
+            if (pen && close_ring) emit_to(flon, flat, fx, fy, fcosc);   // land rings close in the table walk
             pen = false;
             continue;
         }
         if (i >= vals) break;
-        float lon = v / 10.0f, lat = tab[i++] / 10.0f;
-        if (!pen) { flon = lon; flat = lat; pen = true; }
-        else seg(lon, lat);
-        plon = lon; plat = lat;
+        consider(v / 10.0f, tab[i++] / 10.0f);
     }
 }
 
@@ -517,6 +553,7 @@ static void sat_lonlat(const nucleo_gps_sat_t *s, float phi0, float lam0, float 
 
 static void view_globe(int top, int h, int y0)
 {
+    int64_t t_start_us = esp_timer_get_time();
     nucleo_gps_state_t st;
     bool seen = nucleo_gps_get(&st);
     float clon, clat;
@@ -740,6 +777,15 @@ static void view_globe(int top, int h, int y0)
     } else if (!st.fix) {
         snprintf(b, sizeof(b), "%s", TR5("in attesa del fix...", "waiting for a fix...", "esperando el fix...", "en attente du fix", "warte auf Fix"));
         d.setCursor(cx - (int)strlen(b) * 3, cy); d.print(b);
+    }
+    {   // redraw-cost telemetry (throttled): proves the refresh time on device
+        static int64_t s_last_globe_log_us;
+        int64_t now = esp_timer_get_time();
+        if (now - s_last_globe_log_us > 10000000) {
+            s_last_globe_log_us = now;
+            ESP_LOGW("gpsapp", "globe redraw %lld us (rot %.0f%s)", (long long)(now - t_start_us),
+                     (double)s_globe_rot, s_view == V_GLOBE && s_globe_auto ? " AUTO" : "");
+        }
     }
 }
 
