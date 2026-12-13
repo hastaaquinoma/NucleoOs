@@ -220,12 +220,10 @@ esp_err_t nucleo_lora_init(const nucleo_lora_cfg_t *cfg, void *i2c_bus)
     gpio_set_level(PIN_RST, 1);
     if (!wait_busy(500)) { ESP_LOGW(TAG, "SX1262 BUSY stuck after reset - module absent?"); return ESP_ERR_NOT_FOUND; }
 
-    // liveness: GetStatus must not read back 0x00/0xFF
-    uint8_t st[1] = { 0xFF };
-    cmd_read(CMD_GET_STATUS, st, 0);            // opcode only; status returns in rx[1]
-    uint8_t nop_rx[2] = { 0 };
-    uint8_t nop_tx = CMD_NOP;
-    spi_xfer(&nop_tx, 1, nop_rx);
+    // liveness: the status byte is the SECOND byte clocked out (byte 0 is RFU),
+    // so a NOP needs a dummy second byte to actually read it.
+    uint8_t nop_tx[2] = { CMD_NOP, 0x00 }, nop_rx[2] = { 0, 0 };
+    spi_xfer(nop_tx, 2, nop_rx);
     uint8_t status = nop_rx[1];
     if (status == 0x00 || status == 0xFF) {
         ESP_LOGW(TAG, "SX1262 status 0x%02x - not answering, module absent?", status);
