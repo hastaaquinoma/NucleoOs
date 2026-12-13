@@ -26,6 +26,8 @@
 #include "nucleo_arb.h"     // heavy-work arbiter: serialize outbound TLS so two fetches can't both OOM
 #include "nucleo_power.h"   // real battery level for /api/status
 #include "nucleo_imu.h"     // coarse motion sense (Cardputer ADV; no-op on the original) for /api/status
+#include "nucleo_gps.h"     // Cap LoRa-1262 GNSS fix + satellites for /api/status and /api/gps
+#include "nucleo_lora.h"    // SX1262 radio state for /api/status and /api/lora/*
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -329,6 +331,35 @@ static esp_err_t status_get(httpd_req_t *req)
             cJSON_AddNumberToObject(imu, "gyro_z", gz);
         }
         if (nucleo_imu_temp(&tc)) cJSON_AddNumberToObject(imu, "temp_c", tc);
+    }
+
+    // Cap LoRa-1262 (ADV EXT): GNSS fix/satellites + SX1262 radio summary.
+    {
+        nucleo_gps_state_t gs;
+        bool gseen = nucleo_gps_get(&gs);
+        cJSON *gps = cJSON_AddObjectToObject(root, "gps");
+        cJSON_AddBoolToObject(gps, "seen", gseen);
+        cJSON_AddBoolToObject(gps, "present", gs.present);
+        cJSON_AddBoolToObject(gps, "fix", gs.fix);
+        if (gseen) {
+            cJSON_AddNumberToObject(gps, "lat", gs.lat_deg);
+            cJSON_AddNumberToObject(gps, "lon", gs.lon_deg);
+            cJSON_AddNumberToObject(gps, "alt_m", gs.alt_m);
+            cJSON_AddNumberToObject(gps, "speed_kmh", gs.speed_kmh);
+            cJSON_AddNumberToObject(gps, "sats_used", gs.sats_used);
+            cJSON_AddNumberToObject(gps, "sats_view", gs.sats_view);
+            cJSON_AddNumberToObject(gps, "hdop", gs.hdop);
+            cJSON_AddNumberToObject(gps, "age_ms", gs.age_ms);
+        }
+        nucleo_lora_cfg_t lc; nucleo_lora_cfg_get(&lc);
+        cJSON *lora = cJSON_AddObjectToObject(root, "lora");
+        cJSON_AddBoolToObject(lora, "present", nucleo_lora_present());
+        cJSON_AddNumberToObject(lora, "freq_mhz", lc.freq_mhz);
+        cJSON_AddNumberToObject(lora, "sf", lc.sf);
+        cJSON_AddNumberToObject(lora, "power_dbm", lc.power_dbm);
+        cJSON_AddNumberToObject(lora, "tx", nucleo_lora_tx_count());
+        cJSON_AddNumberToObject(lora, "rx", nucleo_lora_rx_count());
+        cJSON_AddNumberToObject(lora, "last_rssi", nucleo_lora_last_rssi_dbm());
     }
 
     char *out = cJSON_PrintUnformatted(root);
@@ -3153,6 +3184,8 @@ esp_err_t nucleo_httpd_start(void)
     // endpoint below): nucleo_link is pulled in by nucleo_app, so no REQUIRES/cycle is needed here.
     extern esp_err_t nucleo_link_api_register(httpd_handle_t);
     nucleo_link_api_register(server);
+    if (nucleo_gps_register(server) != ESP_OK) ESP_LOGW(TAG, "gps endpoint register failed");    // /api/gps
+    if (nucleo_lora_register(server) != ESP_OK) ESP_LOGW(TAG, "lora endpoints register failed");  // /api/lora/*
     // /api/display (off/on the panel) lives in nucleo_app, which owns the brightness state. We
     // only forward-declare it: a REQUIRES on nucleo_app would cycle; the symbol resolves at final
     // link (main pulls nucleo_app in). Same arrangement nucleo_app uses for nucleo_anima/auth.

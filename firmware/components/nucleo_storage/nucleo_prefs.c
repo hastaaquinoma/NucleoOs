@@ -241,3 +241,24 @@ bool nucleo_prefs_load_display_int(const char *key, int *v)
     cJSON_Delete(root);
     return ok;
 }
+
+bool nucleo_prefs_load_cap(bool *gps_enabled, float *lora_freq_mhz, int *lora_power_dbm, int *lora_sf)
+{
+    cJSON *root = settings_load();
+    if (!root) return false;
+    cJSON *cap = cJSON_GetObjectItem(root, "cap");
+    bool ok = cJSON_IsObject(cap);
+    if (ok) {
+        cJSON *g = cJSON_GetObjectItem(cap, "gps_enabled");
+        if (gps_enabled && cJSON_IsBool(g)) *gps_enabled = cJSON_IsTrue(g);
+        cJSON *f = cJSON_GetObjectItem(cap, "lora_freq_mhz");
+        if (lora_freq_mhz && cJSON_IsNumber(f) && f->valuedouble >= 860.0 && f->valuedouble <= 930.0)
+            *lora_freq_mhz = (float)f->valuedouble;
+        cJSON *p = cJSON_GetObjectItem(cap, "lora_power_dbm");
+        if (lora_power_dbm && cJSON_IsNumber(p)) *lora_power_dbm = (int)p->valuedouble;
+        cJSON *s = cJSON_GetObjectItem(cap, "lora_sf");
+        if (lora_sf && cJSON_IsNumber(s)) *lora_sf = (int)s->valuedouble;
+    }
+    cJSON_Delete(root);
+    return ok;
+}

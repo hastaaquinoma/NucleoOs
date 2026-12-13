@@ -29,6 +29,8 @@
 #include "nucleo_kbd.h"     // system I2C bus owner (ADV) -> shared with the codec
 #include "nucleo_codec.h"   // ES8311 (Cardputer ADV); no-op on the original board
 #include "nucleo_imu.h"     // BMI270 tilt sensor (Cardputer ADV); no-op on the original board
+#include "nucleo_gps.h"     // Cap LoRa-1262 GNSS (ATGM336H) over UART2 on the ADV EXT header
+#include "nucleo_lora.h"    // Cap LoRa-1262 SX1262 LoRa radio over SPI2 (shared with microSD)
 #include "nucleo_ble.h"     // boot-time BLE controller memory reclaim (Bluetooth OFF by default)
 #include "nucleo_log.h"
 #include "nucleo_power.h"
@@ -600,6 +602,19 @@ void app_main(void)
     if (!solo && nucleo_ir_init() != ESP_OK) // IR LED (GPIO44) via RMT; serves /api/ir/* + TV-B-Gone — not in Solo
         ESP_LOGW(TAG, "IR init failed (GPIO busy?)");
     bootmark("ir");
+    if (!solo && !sdc_install) {   // Cap LoRa-1262: GNSS UART2 task + SX1262 radio (full OS only, tuned by settings.json "cap")
+        bool gps_en = true; float lfreq = 915.0f; int lpow = 14, lsf = 9;
+        nucleo_prefs_load_cap(&gps_en, &lfreq, &lpow, &lsf);
+        if (gps_en) {
+            esp_err_t ge = nucleo_gps_init();   // no-op-safe: quiet UART / EXT display owns the pins
+            if (ge != ESP_OK && ge != ESP_ERR_INVALID_STATE) ESP_LOGW(TAG, "GNSS init failed: %s", esp_err_to_name(ge));
+        }
+        nucleo_lora_cfg_t lc; nucleo_lora_cfg_defaults(&lc);
+        lc.freq_mhz = lfreq; lc.power_dbm = lpow; lc.sf = lsf;
+        esp_err_t le = nucleo_lora_init(&lc, nucleo_kbd_i2c_bus());   // absent module -> NOT_FOUND, boot carries on
+        if (le != ESP_OK) ESP_LOGW(TAG, "LoRa init: %s (Cap LoRa-1262 not fitted?)", esp_err_to_name(le));
+    }
+    bootmark("cap");
     HMEM("after-network");
     bootmark("pre-httpd");
     // httpd MUST come up — the web OS is not optional. On this no-PSRAM chip it needs an ~18 KB

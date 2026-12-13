@@ -56,6 +56,10 @@ bool nucleo_prefs_save_display_str(const char *key, const char *v);
 // Read one numeric "display.<key>": *v is written only when the key is present (pass the default in).
 bool nucleo_prefs_load_display_int(const char *key, int *v);
 
+// Cap expansion settings (settings.json "cap": gps_enabled, lora_freq_mhz, lora_power_dbm, lora_sf).
+// Same contract: each out-param written only when its key is present and valid; pass defaults in.
+bool nucleo_prefs_load_cap(bool *gps_enabled, float *lora_freq_mhz, int *lora_power_dbm, int *lora_sf);
+
 #ifdef __cplusplus
 }
 #endif
