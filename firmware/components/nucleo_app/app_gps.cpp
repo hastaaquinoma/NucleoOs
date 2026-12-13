@@ -17,13 +17,27 @@
 #include "worldmap_data.h"
 #include "borders_data.h"   // country borders (open polylines), drawn at zoom >= x4
 
-enum { V_MAP, V_SKY, V_DATA, V_LORA, V_COUNT };
+enum { V_MAP, V_GLOBE, V_SKY, V_DATA, V_LORA, V_COUNT };
 static int s_view;
 // Map zoom: ENTER (or RIGHT) zooms in, centred on the GPS fix; backspace (or LEFT)
 // zooms out; past the maximum the next ENTER wraps back to the whole world.
 static const float ZSPAN[] = { 360.0f, 180.0f, 90.0f, 45.0f, 22.5f, 11.25f, 5.625f, 2.8125f, 1.40625f, 0.703125f };
 #define ZMAX ((int)(sizeof(ZSPAN) / sizeof(ZSPAN[0])) - 1)
 static int s_zoom;
+// Globe view: auto-rotation offset (deg) added over the fix longitude; ENTER toggles
+// auto-rotate, LEFT/RIGHT rotate manually, backspace recentres on the fix.
+static float s_globe_rot;
+static bool s_globe_auto = true;
+static int64_t s_last_rot_us;
+static void globe_center(float *clon, float *clat)
+{
+    nucleo_gps_state_t st;
+    bool seen = nucleo_gps_get(&st);
+    if (seen && st.fix) { *clat = (float)st.lat_deg; *clon = (float)st.lon_deg + s_globe_rot; }
+    else { *clat = 15.0f; *clon = s_globe_rot; }
+    while (*clon > 180.0f) *clon -= 360.0f;
+    while (*clon < -180.0f) *clon += 360.0f;
+}
 static int64_t s_last_draw_us;
 static char s_lora_status[48] = "";
 static char s_lora_last[64] = "";
@@ -32,6 +46,7 @@ static const char *view_name(int i)
 {
     switch (i) {
         case V_MAP:  return TR5("Mappa", "Map", "Mapa", "Carte", "Karte");
+        case V_GLOBE: return TR5("Globo", "Globe", "Globo", "Globe", "Globus");
         case V_SKY:  return TR5("Satelliti", "Satellites", "Satélites", "Satellites", "Satelliten");
         case V_DATA: return TR5("Dati", "Data", "Datos", "Donnees", "Daten");
         default:     return "LoRa";
@@ -86,6 +101,13 @@ static uint32_t state_key(void)
                 mix((uint32_t)llround(st.alt_m));
             }
             break;
+        case V_GLOBE: {
+            float clon, clat; globe_center(&clon, &clat);
+            mix((uint32_t)llround(clon)); mix((uint32_t)llround(clat));
+            mix(s_globe_auto ? 1u : 0u);
+            mix((uint32_t)st.sats_view); mix((uint32_t)st.sats_used);
+            break;
+        }
         case V_SKY: {
             nucleo_gps_sat_t sats[48];
             int ns = nucleo_gps_sats(sats, 48);
@@ -117,6 +139,16 @@ static uint32_t state_key(void)
 
 static bool poll(void)
 {
+    {   // globe auto-rotation advances with wall time, only while the view is up
+        int64_t now = esp_timer_get_time();
+        if (s_last_rot_us && s_view == V_GLOBE && s_globe_auto) {
+            float dt = (float)(now - s_last_rot_us) / 1.0e6f;
+            if (dt > 0.5f) dt = 0.5f;
+            s_globe_rot += dt * 3.0f;                 // 3 deg/s: full spin in 2 minutes
+            if (s_globe_rot >= 360.0f) s_globe_rot -= 360.0f;
+        }
+        s_last_rot_us = now;
+    }
     // LoRa view: keep a short receive window open so packets show up live.
     if (s_view == V_LORA && nucleo_lora_present()) {
         uint8_t buf[255]; size_t n = 0; int rssi = 0, snr = 0;
@@ -351,6 +383,184 @@ static void view_map(int top, int h, int y0)
     }
 }
 
+// ---- globe view -----------------------------------------------------------------------------------
+// Orthographic Earth: the coast/border tables projected on a sphere centred on
+// globe_center() (your fix, auto-rotating). Segments are clipped to the visible
+// hemisphere by bisecting in lon/lat where they cross the limb. Satellites are
+// placed where they appear from your position: the point at angular distance
+// (90-elev) from you along their azimuth - zenith satellites sit over you,
+// horizon ones near the limb. ENTER toggles auto-rotation, LEFT/RIGHT spin by
+// hand, backspace recentres on your fix.
+struct GlobeProj {
+    float clon, clat, s1, c1;   // centre lon/lat (deg) + sin/cos of centre lat
+    int R, cx, cy;
+    GlobeProj(float clon_, float clat_, int R_, int cx_, int cy_)
+        : clon(clon_), clat(clat_), R(R_), cx(cx_), cy(cy_)
+    {
+        float r = clat * 0.0174533f;
+        s1 = sinf(r); c1 = cosf(r);
+    }
+    static float wrap180(float deg)   // NB: not 'd' - app_gfx.h macros d to the display
+    {
+        while (deg > 180.0f) deg -= 360.0f;
+        while (deg < -180.0f) deg += 360.0f;
+        return deg;
+    }
+    float cosc_at(float dl_deg, float lat_deg) const
+    {
+        float phi = lat_deg * 0.0174533f, dl = dl_deg * 0.0174533f;
+        return s1 * sinf(phi) + c1 * cosf(phi) * cosf(dl);
+    }
+    // Project lon/lat; returns cosc (visible iff > 0). x/y written regardless.
+    float project(float lon, float lat, int &x, int &y) const
+    {
+        float phi = lat * 0.0174533f, dl = wrap180(lon - clon) * 0.0174533f;
+        float sp = sinf(phi), cp = cosf(phi);
+        float cosc = s1 * sp + c1 * cp * cosf(dl);
+        x = cx + (int)(R * cp * sinf(dl));
+        y = cy - (int)(R * (c1 * sp - s1 * cp * cosf(dl)));
+        return cosc;
+    }
+    // Limb-clipped pixel segment for a lon/lat pair; false when off-globe/degenerate.
+    bool seg(float lon1, float lat1, float lon2, float lat2, int &x1, int &y1, int &x2, int &y2) const
+    {
+        float dl1 = wrap180(lon1 - clon), dl2 = wrap180(lon2 - clon);
+        while (dl2 - dl1 > 180.0f) dl2 -= 360.0f;
+        while (dl1 - dl2 > 180.0f) dl2 += 360.0f;
+        float c1v = cosc_at(dl1, lat1), c2v = cosc_at(dl2, lat2);
+        if (c1v <= 0.0f && c2v <= 0.0f) return false;
+        auto point_at = [&](float tt, float &lon, float &lat) {
+            lon = clon + dl1 + (dl2 - dl1) * tt;
+            lat = lat1 + (lat2 - lat1) * tt;
+        };
+        if (c1v <= 0.0f || c2v <= 0.0f) {   // bisect to the limb crossing
+            float lo = 0.0f, hi = 1.0f;
+            for (int it = 0; it < 7; it++) {
+                float mid = (lo + hi) / 2.0f, lon, lat;
+                point_at(mid, lon, lat);
+                float cc = cosc_at(dl1 + (dl2 - dl1) * mid, lat);
+                if (c1v <= 0.0f) { if (cc <= 0.0f) lo = mid; else hi = mid; }
+                else             { if (cc > 0.0f) lo = mid; else hi = mid; }
+            }
+            float lon, lat;
+            if (c1v <= 0.0f) { point_at(hi, lon, lat); project(lon, lat, x1, y1); project(lon2, lat2, x2, y2); }
+            else             { project(lon1, lat1, x1, y1); point_at(lo, lon, lat); project(lon, lat, x2, y2); }
+        } else {
+            project(lon1, lat1, x1, y1);
+            project(lon2, lat2, x2, y2);
+        }
+        return x1 != x2 || y1 != y2;
+    }
+};
+
+template <typename F>
+static void walk_globe(const int16_t *tab, int vals, bool close_ring, const GlobeProj &gp, F &&f)
+{
+    int i = 0;
+    float plon = 0, plat = 0, flon = 0, flat = 0;
+    bool pen = false;
+    auto seg = [&](float lon, float lat) {
+        int x1, y1, x2, y2;
+        if (gp.seg(plon, plat, lon, lat, x1, y1, x2, y2)) f(x1, y1, x2, y2);
+    };
+    while (i < vals) {
+        int16_t v = tab[i++];
+        if (v == 0x7FFF) {
+            if (pen && close_ring) seg(flon, flat);
+            pen = false;
+            continue;
+        }
+        if (i >= vals) break;
+        float lon = v / 10.0f, lat = tab[i++] / 10.0f;
+        if (!pen) { flon = lon; flat = lat; pen = true; }
+        else seg(lon, lat);
+        plon = lon; plat = lat;
+    }
+}
+
+static void view_globe(int top, int h, int y0)
+{
+    nucleo_gps_state_t st;
+    bool seen = nucleo_gps_get(&st);
+    float clon, clat;
+    globe_center(&clon, &clat);
+
+    int mh_avail = (top + h - 4) - y0 - 2;
+    int mw = (int)(mh_avail * 360.0f / 170.0f);
+    if (mw > W - 8) mw = W - 8;
+    int mh = mh_avail;
+    int x0 = (W - mw) / 2, my0 = y0 + 1;
+    int R = (mw < mh ? mw : mh) / 2 - 3;
+    if (R < 10) R = 10;
+    int cx = x0 + mw / 2, cy = my0 + mh / 2;
+    GlobeProj gp(clon, clat, R, cx, cy);
+
+    d.fillCircle(cx, cy, R, MAP_OCEAN);
+    // graticule on the sphere: meridians/parallels every 30 deg, short steps near the limb
+    for (int lon = -180; lon < 180; lon += 30)
+        for (int lat = -80; lat < 80; lat += 5) {
+            int x1, y1, x2, y2;
+            if (gp.seg((float)lon, (float)lat, (float)lon, (float)lat + 5.0f, x1, y1, x2, y2))
+                d.drawLine(x1, y1, x2, y2, MAP_GRAT);
+        }
+    for (int lat = -60; lat <= 60; lat += 30)
+        for (int lon = -180; lon < 180; lon += 5) {
+            int x1, y1, x2, y2;
+            if (gp.seg((float)lon, (float)lat, (float)lon + 5.0f, (float)lat, x1, y1, x2, y2))
+                d.drawLine(x1, y1, x2, y2, MAP_GRAT);
+        }
+    // borders, then coastline
+    walk_globe(BORDER_MAP, (int)(sizeof(BORDER_MAP) / sizeof(BORDER_MAP[0])), false, gp,
+               [&](int x1, int y1, int x2, int y2) { d.drawLine(x1, y1, x2, y2, MAP_BORDER); });
+    walk_globe(WORLD_MAP, (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0])), true, gp,
+               [&](int x1, int y1, int x2, int y2) { d.drawLine(x1, y1, x2, y2, MAP_COAST); });
+
+    if (seen && st.fix) {
+        // satellites: point at angular distance (90-elev) from you along their azimuth
+        float phi0 = (float)st.lat_deg * 0.0174533f, lam0 = (float)st.lon_deg * 0.0174533f;
+        float sp0 = sinf(phi0), cp0 = cosf(phi0);
+        nucleo_gps_sat_t sats[48];
+        int ns = nucleo_gps_sats(sats, 48);
+        for (int i = 0; i < ns; i++) {
+            float rho = (90.0f - sats[i].elev) * 0.0174533f;
+            float az = sats[i].azim * 0.0174533f;
+            float sr = sinf(rho), cr = cosf(rho);
+            float lat2 = asinf(sp0 * cr + cp0 * sr * cosf(az));
+            float lon2 = lam0 + atan2f(sr * sinf(az), cp0 * cr - sp0 * sr * cosf(az));
+            int x, y;
+            if (gp.project(lon2 / 0.0174533f, lat2 / 0.0174533f, x, y) <= 0.0f) continue;
+            unsigned short col = sys_color(sats[i].sys);
+            int rad = 1 + sats[i].snr / 30; if (rad > 2) rad = 2;
+            if (sats[i].used) {
+                d.drawCircle(x, y, rad + 1, 0xFFFF);
+                d.fillCircle(x, y, rad, col);
+            } else d.fillCircle(x, y, rad, dim_color(col, 55));
+        }
+        // observer: white diamond + red centre
+        int ox, oy;
+        if (gp.project((float)st.lon_deg, (float)st.lat_deg, ox, oy) > 0.0f) {
+            d.drawLine(ox, oy - 4, ox + 4, oy, 0xFFFF); d.drawLine(ox + 4, oy, ox, oy + 4, 0xFFFF);
+            d.drawLine(ox, oy + 4, ox - 4, oy, 0xFFFF); d.drawLine(ox - 4, oy, ox, oy - 4, 0xFFFF);
+            d.fillCircle(ox, oy, 1, C_RED);
+        }
+    }
+    d.drawCircle(cx, cy, R, dim_color(MAP_COAST, 45));   // limb
+
+    d.setTextSize(1); d.setTextColor(FG, BG);
+    char b[48];
+    if (!seen) {
+        snprintf(b, sizeof(b), "%s", TR5("Nessun segnale GNSS", "No GNSS signal", "Sin señal GNSS", "Pas de signal GNSS", "Kein GNSS-Signal"));
+        d.setCursor(cx - (int)strlen(b) * 3, cy); d.print(b);
+    } else {
+        snprintf(b, sizeof(b), "SAT %d/%d", st.sats_view, st.sats_used);
+        d.setCursor(x0 + 3, my0 + mh - 11); d.print(b);
+        if (!st.fix) {
+            snprintf(b, sizeof(b), "%s", TR5("in attesa del fix...", "waiting for a fix...", "esperando el fix...", "en attente du fix", "warte auf Fix"));
+            d.setCursor(cx - (int)strlen(b) * 3, cy); d.print(b);
+        }
+    }
+}
+
 static void view_sky(int top, int h, int y0)
 {
     int cx = W / 2, cy = y0 + (top + h - y0) / 2;
@@ -441,7 +651,10 @@ static void draw(void)
     d.fillRect(0, top, W, h, BG);
     char rt[40];
     nucleo_gps_state_t st; bool seen = nucleo_gps_get(&st);
-    if (s_view == V_MAP && s_zoom > 0)
+    if (s_view == V_GLOBE)
+        snprintf(rt, sizeof(rt), "%s %s %s", view_name(s_view), s_globe_auto ? "AUTO" : "MAN",
+                 !seen ? "NO GNSS" : st.fix ? "FIX" : "...");
+    else if (s_view == V_MAP && s_zoom > 0)
         snprintf(rt, sizeof(rt), "%s x%d %s", view_name(s_view), (int)(360.0f / ZSPAN[s_zoom] + 0.5f),
                  !seen ? "NO GNSS" : st.fix ? "FIX" : "...");
     else
@@ -451,6 +664,7 @@ static void draw(void)
                           nucleo_lora_present() || seen ? C_GREEN : C_YELLOW, rt);
     switch (s_view) {
         case V_MAP:  view_map(top, h, y0);  break;
+        case V_GLOBE: view_globe(top, h, y0); break;
         case V_SKY:  view_sky(top, h, y0);  break;
         case V_DATA: view_data(top, h, y0); break;
         default:     view_lora(top, h, y0); break;
@@ -482,6 +696,9 @@ static bool back(int key)
 {
     if (key == NK_LEFT) {
         if (s_view == V_MAP) { zoom_out(); return true; }   // LEFT: opposite of ENTER on the map
+        if (s_view == V_GLOBE) {                            // LEFT: spin the globe back
+            s_globe_rot -= 6.0f; s_last_draw_us = 0; nucleo_app_request_draw(); return true;
+        }
         cycle(-1); return true;
     }
     return false;   // Esc (NK_BACK) falls through: the framework closes the app
@@ -511,10 +728,16 @@ static void on_key(int key, char ch)
         if (key == NK_ENTER || key == NK_RIGHT) { zoom_in(); return; }
         if (ch == '\b' || key == NK_DEL) { zoom_out(); return; }
     }
+    if (s_view == V_GLOBE) {
+        if (key == NK_RIGHT) { s_globe_rot += 6.0f; if (s_globe_rot >= 360.0f) s_globe_rot -= 360.0f; s_last_draw_us = 0; nucleo_app_request_draw(); return; }
+        if (key == NK_ENTER) { s_globe_auto = !s_globe_auto; s_last_draw_us = 0; nucleo_app_request_draw(); return; }
+        if (ch == '\b' || key == NK_DEL) { s_globe_rot = 0; s_globe_auto = true; s_last_draw_us = 0; nucleo_app_request_draw(); return; }
+    }
     if (key == NK_RIGHT) { cycle(+1); return; }
     if (s_view == V_LORA && key == NK_ENTER) { send_test(); return; }
     switch (ch) {
         case 'm': case 'M': s_view = V_MAP; break;
+        case 'g': case 'G': s_view = V_GLOBE; break;
         case 's': case 'S': s_view = V_SKY; break;
         case 'd': case 'D': s_view = V_DATA; break;
         case 'l': case 'L': s_view = V_LORA; break;
@@ -527,6 +750,7 @@ static void enter(void)
 {
     s_view = V_MAP;
     s_zoom = 0;
+    s_globe_rot = 0; s_globe_auto = true; s_last_rot_us = 0;
     s_last_draw_us = 0;
     s_key_set = false;   // force a first paint even if the state matches an older session
     nucleo_gps_init();   // idempotent: starts the UART task if the boot skipped it (e.g. solo)
