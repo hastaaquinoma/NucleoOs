@@ -27,6 +27,8 @@ static int s_zoom;
 // Globe view: auto-rotation offset (deg) added over the fix longitude; ENTER toggles
 // auto-rotate, LEFT/RIGHT rotate manually, backspace recentres on the fix.
 static float s_globe_rot;
+static uint32_t s_globe_selkey;   // selected satellite (sys+prn), 0 = none
+static int s_hint_view = -1;
 static bool s_globe_auto = true;
 static int64_t s_last_rot_us;
 static void globe_center(float *clon, float *clat)
@@ -106,6 +108,14 @@ static uint32_t state_key(void)
             mix((uint32_t)llround(clon)); mix((uint32_t)llround(clat));
             mix(s_globe_auto ? 1u : 0u);
             mix((uint32_t)st.sats_view); mix((uint32_t)st.sats_used);
+            mix(s_globe_selkey);
+            nucleo_gps_sat_t gsats[48];
+            int gns = nucleo_gps_sats(gsats, 48);
+            mix((uint32_t)gns);
+            for (int i = 0; i < gns; i++) {
+                mix(gsats[i].prn); mix((uint32_t)(gsats[i].elev + 256));
+                mix((uint32_t)gsats[i].azim); mix(gsats[i].used ? 1u : 0u);
+            }
             break;
         }
         case V_SKY: {
@@ -144,7 +154,7 @@ static bool poll(void)
         if (s_last_rot_us && s_view == V_GLOBE && s_globe_auto) {
             float dt = (float)(now - s_last_rot_us) / 1.0e6f;
             if (dt > 0.5f) dt = 0.5f;
-            s_globe_rot += dt * 3.0f;                 // 3 deg/s: full spin in 2 minutes
+            s_globe_rot += dt * 2.0f;                 // 2 deg/s: full spin in 3 minutes (readable)
             if (s_globe_rot >= 360.0f) s_globe_rot -= 360.0f;
         }
         s_last_rot_us = now;
@@ -478,6 +488,32 @@ static void walk_globe(const int16_t *tab, int vals, bool close_ring, const Glob
     }
 }
 
+// Satellites sorted for the globe panel (highest elevation first, then SNR).
+static int globe_sat_list(nucleo_gps_sat_t *out)
+{
+    int ns = nucleo_gps_sats(out, 48);
+    for (int i = 0; i < ns; i++)
+        for (int j = i + 1; j < ns; j++)
+            if (out[j].elev > out[i].elev || (out[j].elev == out[i].elev && out[j].snr > out[i].snr)) {
+                nucleo_gps_sat_t tmp = out[i]; out[i] = out[j]; out[j] = tmp;
+            }
+    return ns;
+}
+static uint32_t sat_key(const nucleo_gps_sat_t *s)
+{
+    return ((uint32_t)(uint8_t)s->sys[0] << 14) | ((uint32_t)(uint8_t)s->sys[1] << 7) | s->prn;
+}
+// Where a satellite appears from the observer: angular distance (90-elev) along azimuth.
+static void sat_lonlat(const nucleo_gps_sat_t *s, float phi0, float lam0, float &lon, float &lat)
+{
+    float rho = (90.0f - s->elev) * 0.0174533f;
+    float az = s->azim * 0.0174533f;
+    float sr = sinf(rho), cr = cosf(rho);
+    float sp0 = sinf(phi0), cp0 = cosf(phi0);
+    lat = asinf(sp0 * cr + cp0 * sr * cosf(az)) / 0.0174533f;
+    lon = (lam0 + atan2f(sr * sinf(az), cp0 * cr - sp0 * sr * cosf(az))) / 0.0174533f;
+}
+
 static void view_globe(int top, int h, int y0)
 {
     nucleo_gps_state_t st;
@@ -492,7 +528,7 @@ static void view_globe(int top, int h, int y0)
     int x0 = (W - mw) / 2, my0 = y0 + 1;
     int R = (mw < mh ? mw : mh) / 2 - 3;
     if (R < 10) R = 10;
-    int cx = x0 + mw / 2, cy = my0 + mh / 2;
+    int cx = x0 + 68, cy = my0 + mh / 2;   // disc left-of-centre: room for the satellite panel
     GlobeProj gp(clon, clat, R, cx, cy);
 
     d.fillCircle(cx, cy, R, MAP_OCEAN);
@@ -515,26 +551,70 @@ static void view_globe(int top, int h, int y0)
     walk_globe(WORLD_MAP, (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0])), true, gp,
                [&](int x1, int y1, int x2, int y2) { d.drawLine(x1, y1, x2, y2, MAP_COAST); });
 
+    nucleo_gps_sat_t sorted[48];
+    int ns = 0;
+    const nucleo_gps_sat_t *sel = nullptr;
+    int sel_idx = -1;
     if (seen && st.fix) {
-        // satellites: point at angular distance (90-elev) from you along their azimuth
         float phi0 = (float)st.lat_deg * 0.0174533f, lam0 = (float)st.lon_deg * 0.0174533f;
-        float sp0 = sinf(phi0), cp0 = cosf(phi0);
-        nucleo_gps_sat_t sats[48];
-        int ns = nucleo_gps_sats(sats, 48);
+        ns = globe_sat_list(sorted);
+        // constellation legend (left strip): colour chip + count per system present
+        {
+            static const char *SYS5[5] = { "GP", "GL", "GA", "BD", "GQ" };
+            int ly = my0 + 2;
+            d.setTextSize(1); d.setTextColor(FG, BG); d.setCursor(x0 + 2, ly); d.print("SAT");
+            ly += 11;
+            for (int si = 0; si < 5; si++) {
+                int cnt = 0;
+                for (int i = 0; i < ns; i++) if (!strncmp(sorted[i].sys, SYS5[si], 2)) cnt++;
+                if (!cnt) continue;
+                char sb[8];
+                d.fillRect(x0 + 2, ly + 1, 6, 6, sys_color(SYS5[si]));
+                snprintf(sb, sizeof(sb), "%d", cnt);
+                d.setTextColor(FG, BG); d.setCursor(x0 + 11, ly); d.print(sb);
+                ly += 10;
+            }
+        }
+        // dots for every satellite in view of the sky
         for (int i = 0; i < ns; i++) {
-            float rho = (90.0f - sats[i].elev) * 0.0174533f;
-            float az = sats[i].azim * 0.0174533f;
-            float sr = sinf(rho), cr = cosf(rho);
-            float lat2 = asinf(sp0 * cr + cp0 * sr * cosf(az));
-            float lon2 = lam0 + atan2f(sr * sinf(az), cp0 * cr - sp0 * sr * cosf(az));
+            float slon, slat;
+            sat_lonlat(&sorted[i], phi0, lam0, slon, slat);
             int x, y;
-            if (gp.project(lon2 / 0.0174533f, lat2 / 0.0174533f, x, y) <= 0.0f) continue;
-            unsigned short col = sys_color(sats[i].sys);
-            int rad = 1 + sats[i].snr / 30; if (rad > 2) rad = 2;
-            if (sats[i].used) {
+            if (gp.project(slon, slat, x, y) <= 0.0f) continue;   // behind the planet
+            unsigned short col = sys_color(sorted[i].sys);
+            int rad = 1 + sorted[i].snr / 30; if (rad > 2) rad = 2;
+            if (sorted[i].used) {
                 d.drawCircle(x, y, rad + 1, 0xFFFF);
                 d.fillCircle(x, y, rad, col);
             } else d.fillCircle(x, y, rad, dim_color(col, 55));
+            if (sat_key(&sorted[i]) == s_globe_selkey) sel = &sorted[i], sel_idx = i;
+        }
+        // labels on the five highest satellites (system + PRN, satellite colour)
+        d.setTextSize(1);
+        for (int i = 0; i < ns && i < 3; i++) {   // top-3 labelled (more would just collide)
+            float slon, slat;
+            sat_lonlat(&sorted[i], phi0, lam0, slon, slat);
+            int x, y;
+            if (gp.project(slon, slat, x, y) <= 0.0f) continue;
+            char lb[8];
+            snprintf(lb, sizeof(lb), "%s%d", sorted[i].sys, sorted[i].prn);
+            d.setTextColor(sys_color(sorted[i].sys));
+            d.setCursor(x + 3, y - 3); d.print(lb);
+        }
+        // selected satellite: big ring + label (it may be behind the limb: panel still marks it)
+        if (sel) {
+            float slon, slat;
+            sat_lonlat(sel, phi0, lam0, slon, slat);
+            int x, y;
+            if (gp.project(slon, slat, x, y) > 0.0f) {
+                d.drawCircle(x, y, 6, 0xFFFF);
+                d.drawLine(x - 8, y, x - 6, y, 0xFFFF); d.drawLine(x + 6, y, x + 8, y, 0xFFFF);
+                d.drawLine(x, y - 8, x, y - 6, 0xFFFF); d.drawLine(x, y + 6, x, y + 8, 0xFFFF);
+                char lb[10];
+                snprintf(lb, sizeof(lb), "%s%d", sel->sys, sel->prn);
+                d.setTextColor(0xFFFF);
+                d.setCursor(x + 7, y - 4); d.print(lb);
+            }
         }
         // observer: white diamond + red centre
         int ox, oy;
@@ -542,6 +622,39 @@ static void view_globe(int top, int h, int y0)
             d.drawLine(ox, oy - 4, ox + 4, oy, 0xFFFF); d.drawLine(ox + 4, oy, ox, oy + 4, 0xFFFF);
             d.drawLine(ox, oy + 4, ox - 4, oy, 0xFFFF); d.drawLine(ox - 4, oy, ox, oy - 4, 0xFFFF);
             d.fillCircle(ox, oy, 1, C_RED);
+        }
+        // right panel: satellite list (7 rows, window follows the selection)
+        {
+            int px = x0 + 118;
+            d.setTextSize(1); d.setTextColor(FG, BG); d.setCursor(px, my0 + 1);
+            d.print("SATS ^v");
+            const int PROWS = 5;   // 5 rows + selected-sat footer must fit the 91px panel height
+            int start = 0;
+            if (sel_idx >= PROWS) start = sel_idx - 2;
+            if (ns > PROWS && start > ns - PROWS) start = ns - PROWS;
+            if (start < 0) start = 0;
+            int ry = my0 + 13;
+            for (int r = 0; r < PROWS && start + r < ns; r++) {
+                const nucleo_gps_sat_t *s = &sorted[start + r];
+                bool issel = (sel_idx == start + r);
+                char rb[24];
+                snprintf(rb, sizeof(rb), "%s%02d %2d\xc2\xb0", s->sys, s->prn, s->elev);
+                d.setTextColor(issel ? 0xFFFF : sys_color(s->sys), BG);
+                if (issel) { d.setCursor(px, ry); d.print(">"); }
+                d.setCursor(px + 7, ry); d.print(rb);
+                ry += 10;
+            }
+            if (sel) {   // full data of the selected satellite under the list
+                char fb[32];
+                int fy = my0 + mh - 33;
+                d.setTextColor(0xFFFF, BG);
+                snprintf(fb, sizeof(fb), "%s%02d %s", sel->sys, sel->prn, sel->used ? "USED" : "---");
+                d.setCursor(px, fy); d.print(fb);
+                snprintf(fb, sizeof(fb), "EL%3d AZ%3d", sel->elev, sel->azim);
+                d.setCursor(px, fy + 11); d.print(fb);
+                snprintf(fb, sizeof(fb), "SNR %d dBHz", sel->snr);
+                d.setCursor(px, fy + 22); d.print(fb);
+            }
         }
     }
     d.drawCircle(cx, cy, R, dim_color(MAP_COAST, 45));   // limb
@@ -551,13 +664,9 @@ static void view_globe(int top, int h, int y0)
     if (!seen) {
         snprintf(b, sizeof(b), "%s", TR5("Nessun segnale GNSS", "No GNSS signal", "Sin señal GNSS", "Pas de signal GNSS", "Kein GNSS-Signal"));
         d.setCursor(cx - (int)strlen(b) * 3, cy); d.print(b);
-    } else {
-        snprintf(b, sizeof(b), "SAT %d/%d", st.sats_view, st.sats_used);
-        d.setCursor(x0 + 3, my0 + mh - 11); d.print(b);
-        if (!st.fix) {
-            snprintf(b, sizeof(b), "%s", TR5("in attesa del fix...", "waiting for a fix...", "esperando el fix...", "en attente du fix", "warte auf Fix"));
-            d.setCursor(cx - (int)strlen(b) * 3, cy); d.print(b);
-        }
+    } else if (!st.fix) {
+        snprintf(b, sizeof(b), "%s", TR5("in attesa del fix...", "waiting for a fix...", "esperando el fix...", "en attente du fix", "warte auf Fix"));
+        d.setCursor(cx - (int)strlen(b) * 3, cy); d.print(b);
     }
 }
 
@@ -647,6 +756,20 @@ static void view_lora(int top, int h, int y0)
 
 static void draw(void)
 {
+    if (s_hint_view != s_view) {
+        s_hint_view = s_view;
+        nucleo_app_set_hint(s_view == V_GLOBE
+            ? TR5("INTRO auto  \xe2\x86\x90\xe2\x86\x92 gira  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centro",
+                  "ENTER auto  \xe2\x86\x90\xe2\x86\x92 spin  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centre",
+                  "INTRO auto  \xe2\x86\x90\xe2\x86\x92 gira  \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centro",
+                  "ENTER auto  \xe2\x86\x90\xe2\x86\x92 tourne \xe2\x86\x91\xe2\x86\x93 sat  \xe2\x8c\xab centre",
+                  "ENTER auto  \xe2\x86\x90\xe2\x86\x92 drehen \xe2\x86\x91\xe2\x86\x93 Sat  \xe2\x8c\xab Mitte")
+            : TR5("INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc esci",
+                  "ENTER zoom+  \xe2\x8c\xab zoom-  tab view   esc back",
+                  "INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc salir",
+                  "ENTER zoom+  \xe2\x8c\xab zoom-  tab vue    esc retour",
+                  "ENTER zoom+  \xe2\x8c\xab zoom-  tab Ansicht esc zurueck"));
+    }
     int top = nucleo_app_content_top(), h = nucleo_app_content_height();
     d.fillRect(0, top, W, h, BG);
     char rt[40];
@@ -732,6 +855,21 @@ static void on_key(int key, char ch)
         if (key == NK_RIGHT) { s_globe_rot += 6.0f; if (s_globe_rot >= 360.0f) s_globe_rot -= 360.0f; s_last_draw_us = 0; nucleo_app_request_draw(); return; }
         if (key == NK_ENTER) { s_globe_auto = !s_globe_auto; s_last_draw_us = 0; nucleo_app_request_draw(); return; }
         if (ch == '\b' || key == NK_DEL) { s_globe_rot = 0; s_globe_auto = true; s_last_draw_us = 0; nucleo_app_request_draw(); return; }
+        if (key == NK_UP || key == NK_DOWN) {
+            nucleo_gps_sat_t list[48];
+            int ns = globe_sat_list(list);
+            if (ns > 0) {
+                int idx = -1;
+                for (int i = 0; i < ns; i++) if (sat_key(&list[i]) == s_globe_selkey) { idx = i; break; }
+                int nx = (idx < 0) ? (key == NK_DOWN ? 0 : ns - 1)
+                                   : (idx + (key == NK_DOWN ? 1 : -1) + ns) % ns;
+                s_globe_selkey = sat_key(&list[nx]);
+                s_globe_auto = false;   // pause the spin so the selection can be read
+                s_last_draw_us = 0;
+                nucleo_app_request_draw();
+            }
+            return;
+        }
     }
     if (key == NK_RIGHT) { cycle(+1); return; }
     if (s_view == V_LORA && key == NK_ENTER) { send_test(); return; }
@@ -750,7 +888,7 @@ static void enter(void)
 {
     s_view = V_MAP;
     s_zoom = 0;
-    s_globe_rot = 0; s_globe_auto = true; s_last_rot_us = 0;
+    s_globe_rot = 0; s_globe_auto = true; s_last_rot_us = 0; s_globe_selkey = 0; s_hint_view = -1;
     s_last_draw_us = 0;
     s_key_set = false;   // force a first paint even if the state matches an older session
     nucleo_gps_init();   // idempotent: starts the UART task if the boot skipped it (e.g. solo)
