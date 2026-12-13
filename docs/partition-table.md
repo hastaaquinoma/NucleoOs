@@ -10,10 +10,10 @@ nvs,        data, nvs,      0x9000,    0x6000,    # config / key-value
 otadata,    data, ota,      0xF000,    0x2000,    # active-slot selector + rollback flag
 phy_init,   data, phy,      0x11000,   0x1000,    # RF calibration
 nvs_keys,   data, nvs_keys, 0x12000,   0x1000,    # NVS encryption keys
-ota_0,      app,  ota_0,    0x20000,   0x380000,  # 3.5 MB app bank A
-ota_1,      app,  ota_1,    0x3A0000,  0x380000,  # 3.5 MB app bank B
-nucleo_nap, data, littlefs, 0x720000,  0x40000,   # 256 KB native-app scratch region
-cfg,        data, spiffs,   0x760000,  0xA0000,   # 640 KB LittleFS config store
+ota_0,      app,  ota_0,    0x20000,   0x3B0000,  # 3.75 MB app bank A
+ota_1,      app,  ota_1,    0x3D0000,  0x3B0000,  # 3.75 MB app bank B
+nucleo_nap, data, littlefs, 0x780000,  0x40000,   # 256 KB native-app scratch region
+cfg,        data, spiffs,   0x7C0000,  0x40000,   # 256 KB LittleFS config store
 ```
 
 ## Rationale
@@ -23,7 +23,7 @@ cfg,        data, spiffs,   0x760000,  0xA0000,   # 640 KB LittleFS config store
   mechanism, so `factory` was dead weight. Removing it folds 2.5 MB back into the two OTA
   banks: **2.25 → 3.5 MB each**. The ~1.98 MB image now sits at ~55% (≈45% headroom), up from
   the old ~14% against the 2.25 MB slot.
-- **Dual OTA (`ota_0`/`ota_1`)** must be equal size → 3.5 MB each. This is the size `idf.py`
+- **Dual OTA (`ota_0`/`ota_1`)** must be equal size → 3.75 MB each. This is the size `idf.py`
   checks the image against, and either bank can hold the next update. A/B rollback gives the
   "never brick" guarantee `factory` used to provide.
 - **Serial flash writes `ota_0`.** `idf.py flash` writes the app to the first app bank and
@@ -40,7 +40,12 @@ cfg,        data, spiffs,   0x760000,  0xA0000,   # 640 KB LittleFS config store
   before `cfg`, because the Launcher links only the last LittleFS/SPIFFS partition to an app (`cfg` is then
   erased with it on uninstall; `nucleo_nap` is left behind as a removable data partition).
 - **`nvs_keys`** enables encrypted NVS for the device keypair (bundle signing, pairing).
-- **`cfg` (640 KB, LittleFS)** holds brick-class OS config (`setup.json`) on internal flash.
+- **`cfg` (256 KB, LittleFS)** holds brick-class OS config (`setup.json`) on internal flash.
+  It held 640 KB until 2026-12 despite its real contents being a few KB of JSON
+  (`auth.json`, `setup.json`, `networks.json`, `theme.json`, pins/recents); shrinking it to
+  256 KB folded 384 KB into the OTA banks (3.5 → 3.75 MB each) when the image reached ~96%
+  of a bank. The one-time cable migration reformats `cfg` (pairing/saved networks/setup
+  reset; `nvs` keeps its offset so IDF-level credentials survive).
   LittleFS is copy-on-write with atomic rename, so a power cut mid-write cannot corrupt it the
   way FAT on the SD can. Mounted at `/cfg`; formatted on first boot. The SD stays FAT for bulk
   content (media, ROMs); only power-loss-critical config moves here. Subtype `spiffs` is just a
