@@ -18,6 +18,11 @@
 
 enum { V_MAP, V_SKY, V_DATA, V_LORA, V_COUNT };
 static int s_view;
+// Map zoom: ENTER (or RIGHT) zooms in, centred on the GPS fix; backspace (or LEFT)
+// zooms out; past the maximum the next ENTER wraps back to the whole world.
+static const float ZSPAN[] = { 360.0f, 180.0f, 90.0f, 45.0f, 22.5f, 11.25f, 5.625f, 2.8125f, 1.40625f, 0.703125f };
+#define ZMAX ((int)(sizeof(ZSPAN) / sizeof(ZSPAN[0])) - 1)
+static int s_zoom;
 static int64_t s_last_draw_us;
 static char s_lora_status[48] = "";
 static char s_lora_last[64] = "";
@@ -80,13 +85,19 @@ static bool poll(void)
 #define MAP_COAST 0xA3DD   // ~(160,195,235)
 #define MAP_GRAT  0x10A8   // ~(18,44,70)
 
-// Walk every coastline segment of the table once, invoking f(x1,y1,x2,y2) per segment.
-// The table is lon/lat PAIRS separated by 0x7FFF sentinels: it must be consumed
-// SEQUENTIALLY (value by value) - stepping two-at-a-time misaligns every pair after
-// the first sentinel and draws garbage streaks (the bug this replaces). Segments that
-// jump the antimeridian (|dlon| >= 180) are skipped so no line crosses the whole map.
+// Per-row scanline crossings collected in ONE walk of the coast table (the table is
+// lon/lat PAIRS separated by 0x7FFF sentinels and must be consumed SEQUENTIALLY -
+// stepping two-at-a-time misaligns every pair after a sentinel). mh rows x 48.
+#define MAP_MAXROWS 128
+#define MAP_MAXCROSS 48
+static int16_t s_cross[MAP_MAXROWS][MAP_MAXCROSS];
+static uint8_t s_cross_n[MAP_MAXROWS];
+
+// Walk every coastline segment once under the current view window (centre cenlon/cenlat,
+// degpp degrees per pixel, pixel centre ccx/ccy), invoking f(x1,y1,x2,y2) per segment.
+// Segments jumping the data antimeridian (|dlon| >= 180 in raw coords) are skipped.
 template <typename F>
-static void walk_coast(int x0, int y0, int mw, int mh, F &&f)
+static void walk_coast(float cenlon, float cenlat, float degpp, int ccx, int ccy, F &&f)
 {
     const int vals = (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0]));
     int i = 0, px = 0, py = 0;
@@ -97,8 +108,11 @@ static void walk_coast(int x0, int y0, int mw, int mh, F &&f)
         if (v == 0x7FFF) { pen = false; continue; }
         if (i >= vals) break;
         float lon = v / 10.0f, lat = WORLD_MAP[i++] / 10.0f;
-        int x = x0 + (int)((lon + 180.0f) / 360.0f * mw);
-        int y = y0 + (int)((85.0f - lat) / 170.0f * mh);
+        float dl = lon - cenlon;
+        while (dl > 180.0f) dl -= 360.0f;
+        while (dl < -180.0f) dl += 360.0f;
+        int x = ccx + (int)(dl / degpp);
+        int y = ccy - (int)((lat - cenlat) / degpp);
         if (pen && fabsf(lon - plon) < 180.0f) f(px, py, x, y);
         px = x; py = y; plon = lon; pen = true;
     }
@@ -106,50 +120,90 @@ static void walk_coast(int x0, int y0, int mw, int mh, F &&f)
 
 static void view_map(int top, int h, int y0)
 {
-    // Letterbox to the equirectangular 2:1 aspect instead of stretching to the panel.
+    nucleo_gps_state_t st;
+    bool seen = nucleo_gps_get(&st);
+    float span = ZSPAN[s_zoom];
+    float cenlon = (seen && st.fix) ? (float)st.lon_deg : 0.0f;   // focus: your position
+    float cenlat = (seen && st.fix) ? (float)st.lat_deg : 0.0f;
+
     int mw = W - 8;
     int mh_avail = (top + h - 4) - y0 - 2;
     int mh = mw / 2;                       // 360x170 deg at 2:1 ~ panel aspect
     if (mh > mh_avail) mh = mh_avail;
+    if (mh > MAP_MAXROWS) mh = MAP_MAXROWS;
     int x0 = 4, my0 = y0 + 1 + (mh_avail - mh) / 2;
+    float degpp = span / mw;               // degrees per pixel (same on both axes)
+    float lat_half = degpp * mh / 2.0f;
+    if (lat_half < 85.0f) {                // keep the window inside the data band
+        if (cenlat > 85.0f - lat_half) cenlat = 85.0f - lat_half;
+        if (cenlat < -85.0f + lat_half) cenlat = -85.0f + lat_half;
+    } else cenlat = 0.0f;
+    int ccx = x0 + mw / 2, ccy = my0 + mh / 2;
 
     d.fillRect(x0, my0, mw, mh, MAP_OCEAN);
-    // graticule every 30 degrees
-    for (int lon = -150; lon <= 150; lon += 30) {
-        int x = x0 + (lon + 180) * mw / 360;
-        d.drawLine(x, my0, x, my0 + mh, MAP_GRAT);
-    }
-    for (int lat = -60; lat <= 60; lat += 30) {
-        int y = my0 + (85 - lat) * mh / 170;
-        d.drawLine(x0, y, x0 + mw, y, MAP_GRAT);
+
+    // graticule: largest step that still spaces lines >= ~26 px apart (30 deg at world zoom)
+    {
+        static const float GSTEPS[] = { 30, 10, 5, 2, 1, 0.5f, 0.25f, 0.1f, 0.05f };
+        float step = 30.0f;   // finest step whose lines still space >= ~26 px apart
+        for (size_t gi = 0; gi < sizeof(GSTEPS) / sizeof(GSTEPS[0]); gi++)
+            if (GSTEPS[gi] / degpp >= 26.0f) step = GSTEPS[gi];
+        float lo = cenlon - span / 2, hi = cenlon + span / 2;
+        float g = ceilf(lo / step) * step;
+        for (; g <= hi; g += step) {
+            float dl = g - cenlon; while (dl > 180.0f) dl -= 360.0f; while (dl < -180.0f) dl += 360.0f;
+            int x = ccx + (int)(dl / degpp);
+            if (x >= x0 && x < x0 + mw) d.drawLine(x, my0, x, my0 + mh, MAP_GRAT);
+        }
+        float la0 = cenlat - lat_half, la1 = cenlat + lat_half;
+        g = ceilf(la0 / step) * step;
+        for (; g <= la1; g += step) {
+            int y = ccy - (int)((g - cenlat) / degpp);
+            if (y >= my0 && y < my0 + mh) d.drawLine(x0, y, x0 + mw, y, MAP_GRAT);
+        }
     }
 
-    // Land fill: even-odd scanline rule across all rings (handles islands and lakes).
-    for (int yy = my0; yy < my0 + mh; yy++) {
-        int xs[160]; int nx = 0;
-        walk_coast(x0, my0, mw, mh, [&](int x1, int y1, int x2, int y2) {
-            if ((y1 <= yy && y2 > yy) || (y2 <= yy && y1 > yy)) {
-                if (nx < 160) xs[nx++] = x1 + (yy - y1) * (x2 - x1) / (y2 - y1);
-            }
-        });
-        for (int a = 1; a < nx; a++) {          // insertion sort (nx is small per row)
-            int v = xs[a], b = a - 1;
+    // Land fill: one walk collects each segment's crossings into its rows, then the
+    // even-odd rule fills between pairs (islands and lakes come out right).
+    memset(s_cross_n, 0, sizeof(s_cross_n));
+    walk_coast(cenlon, cenlat, degpp, ccx, ccy, [&](int x1, int y1, int x2, int y2) {
+        int ya = y1 < y2 ? y1 : y2, yb = y1 < y2 ? y2 : y1;
+        if (yb <= my0 || ya >= my0 + mh) return;
+        if (ya < my0) ya = my0;
+        if (yb > my0 + mh) yb = my0 + mh;
+        for (int yy = ya; yy < yb; yy++) {
+            int r = yy - my0;
+            if (s_cross_n[r] < MAP_MAXCROSS)
+                s_cross[r][s_cross_n[r]++] = (int16_t)(x1 + (yy - y1) * (x2 - x1) / (y2 - y1));
+        }
+    });
+    for (int r = 0; r < mh; r++) {
+        int16_t *xs = s_cross[r];
+        int nx = s_cross_n[r];
+        for (int a = 1; a < nx; a++) {
+            int16_t v = xs[a]; int b = a - 1;
             while (b >= 0 && xs[b] > v) { xs[b + 1] = xs[b]; b--; }
             xs[b + 1] = v;
         }
-        for (int k = 0; k + 1 < nx; k += 2)
-            if (xs[k + 1] > xs[k]) d.fillRect(xs[k], yy, xs[k + 1] - xs[k] + 1, 1, MAP_LAND);
+        for (int k = 0; k + 1 < nx; k += 2) {
+            int xa = xs[k] < x0 ? x0 : xs[k];
+            int xb = xs[k + 1] > x0 + mw - 1 ? x0 + mw - 1 : xs[k + 1];
+            if (xb > xa) d.fillRect(xa, my0 + r, xb - xa + 1, 1, MAP_LAND);
+        }
     }
     // Coastline outline on top of the fill.
-    walk_coast(x0, my0, mw, mh, [&](int x1, int y1, int x2, int y2) {
+    walk_coast(cenlon, cenlat, degpp, ccx, ccy, [&](int x1, int y1, int x2, int y2) {
+        if (x1 < x0 - 40 || x1 > x0 + mw + 40 || x2 < x0 - 40 || x2 > x0 + mw + 40) return;
+        if (y1 < my0 - 40 || y1 > my0 + mh + 40 || y2 < my0 - 40 || y2 > my0 + mh + 40) return;
         d.drawLine(x1, y1, x2, y2, MAP_COAST);
     });
 
-    nucleo_gps_state_t st;
-    bool seen = nucleo_gps_get(&st);
     if (seen && st.fix) {
-        int x = x0 + (int)((st.lon_deg + 180.0) / 360.0 * mw);
-        int y = my0 + (int)((85.0 - st.lat_deg) / 170.0 * mh);
+        float dl = (float)st.lon_deg - cenlon;
+        while (dl > 180.0f) dl -= 360.0f;
+        while (dl < -180.0f) dl += 360.0f;
+        int x = ccx + (int)(dl / degpp);                    // == ccx unless lat clamp shifted the centre
+        int y = ccy - (int)(((float)st.lat_deg - cenlat) / degpp);
         d.drawCircle(x, y, 5, 0xFFFF);
         d.fillCircle(x, y, 2, C_RED);
         d.drawLine(x - 8, y, x - 2, y, C_RED); d.drawLine(x + 2, y, x + 8, y, C_RED);
@@ -160,16 +214,26 @@ static void view_map(int top, int h, int y0)
     if (!seen) {
         snprintf(b, sizeof(b), "%s", TR5("Nessun segnale GNSS - modulo assente o senza cielo", "No GNSS signal - module absent or no sky view",
                                          "Sin señal GNSS: módulo ausente o sin vista del cielo", "Pas de signal GNSS", "Kein GNSS-Signal"));
-        d.setCursor(8, my0 + mh / 2); d.print(b);
+        d.setCursor(8, my0 + mh / (s_zoom ? 1 : 2) ); d.print(b);
     } else if (st.fix) {
         char la[28], lo[28];
         fmt_coord(st.lat_deg, true, la, sizeof(la)); fmt_coord(st.lon_deg, false, lo, sizeof(lo));
-        snprintf(b, sizeof(b), "%s  %s  alt %.0f m", la, lo, (double)st.alt_m);
+        snprintf(b, sizeof(b), "%s %s %.0fm", la, lo, (double)st.alt_m);
         d.setCursor(8, my0 + 2); d.print(b);
     } else {
         snprintf(b, sizeof(b), "%s (%d sats)", TR5("In attesa del fix...", "Waiting for a fix...", "Esperando el fix...", "En attente du fix", "Warte auf Fix"),
                  st.sats_view);
         d.setCursor(8, my0 + mh / 2); d.print(b);
+    }
+    // zoom factor + ground scale, top-right
+    {
+        float camp = cosf(cenlat * 0.0174533f);
+        float kmpx = degpp * 111.32f * (camp > 0.05f ? camp : 0.05f);
+        char zb[40];
+        if (kmpx >= 1.0f) snprintf(zb, sizeof(zb), "x%d %.1fkm/px", (int)(360.0f / span + 0.5f), (double)kmpx);
+        else snprintf(zb, sizeof(zb), "x%d %dm/px", (int)(360.0f / span + 0.5f), (int)(kmpx * 1000.0f + 0.5f));
+        int tw = (int)strlen(zb) * 6;
+        d.setCursor(x0 + mw - tw - 2, my0 + 2); d.print(zb);
     }
 }
 
@@ -263,8 +327,12 @@ static void draw(void)
     d.fillRect(0, top, W, h, BG);
     char rt[40];
     nucleo_gps_state_t st; bool seen = nucleo_gps_get(&st);
-    snprintf(rt, sizeof(rt), "%s %s", view_name(s_view),
-             !seen ? "NO GNSS" : st.fix ? "FIX" : "...");
+    if (s_view == V_MAP && s_zoom > 0)
+        snprintf(rt, sizeof(rt), "%s x%d %s", view_name(s_view), (int)(360.0f / ZSPAN[s_zoom] + 0.5f),
+                 !seen ? "NO GNSS" : st.fix ? "FIX" : "...");
+    else
+        snprintf(rt, sizeof(rt), "%s %s", view_name(s_view),
+                 !seen ? "NO GNSS" : st.fix ? "FIX" : "...");
     int y0 = app_ui_title(TR5("GPS e LoRa", "GPS & LoRa", "GPS y LoRa", "GPS et LoRa", "GPS und LoRa"),
                           nucleo_lora_present() || seen ? C_GREEN : C_YELLOW, rt);
     switch (s_view) {
@@ -283,10 +351,25 @@ static void cycle(int dir)
     nucleo_app_request_draw();
 }
 static void tab(void) { cycle(+1); }
+static void zoom_in(void)
+{
+    s_zoom = (s_zoom >= ZMAX) ? 0 : s_zoom + 1;   // past the maximum scale, wrap to the world
+    s_last_draw_us = 0;
+    nucleo_app_request_draw();
+}
+static void zoom_out(void)
+{
+    if (s_zoom > 0) s_zoom--;
+    s_last_draw_us = 0;
+    nucleo_app_request_draw();
+}
 static bool back(int key)
 {
-    if (key == NK_LEFT) { cycle(-1); return true; }
-    return false;
+    if (key == NK_LEFT) {
+        if (s_view == V_MAP) { zoom_out(); return true; }   // LEFT: opposite of ENTER on the map
+        cycle(-1); return true;
+    }
+    return false;   // Esc (NK_BACK) falls through: the framework closes the app
 }
 static void send_test(void)
 {
@@ -307,6 +390,12 @@ static void send_test(void)
 }
 static void on_key(int key, char ch)
 {
+    // Map view: ENTER (and RIGHT) zoom in on the position focus, backspace (the
+    // physical ⌫ key arrives as ch=='\\b' / NK_DEL) zooms back out.
+    if (s_view == V_MAP) {
+        if (key == NK_ENTER || key == NK_RIGHT) { zoom_in(); return; }
+        if (ch == '\b' || key == NK_DEL) { zoom_out(); return; }
+    }
     if (key == NK_RIGHT) { cycle(+1); return; }
     if (s_view == V_LORA && key == NK_ENTER) { send_test(); return; }
     switch (ch) {
@@ -322,14 +411,15 @@ static void on_key(int key, char ch)
 static void enter(void)
 {
     s_view = V_MAP;
+    s_zoom = 0;
     s_last_draw_us = 0;
     nucleo_gps_init();   // idempotent: starts the UART task if the boot skipped it (e.g. solo)
     nucleo_lora_init(NULL, nucleo_kbd_i2c_bus());   // idempotent; enables the PI4IOE RF switch
-    nucleo_app_set_hint(TR5("tab vista  \xe2\x86\x92 mappa  intro invia (LoRa)  esc esci",
-                            "tab view   \xe2\x86\x92 map   enter send (LoRa)  esc back",
-                            "tab vista  \xe2\x86\x92 mapa  intro envía (LoRa)  esc salir",
-                            "tab vue    \xe2\x86\x92 carte enter envoi (LoRa)  esc retour",
-                            "tab Ansicht \xe2\x86\x92 Karte enter senden (LoRa)  esc zurueck"));
+    nucleo_app_set_hint(TR5("INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc esci",
+                            "ENTER zoom+  \xe2\x8c\xab zoom-  tab view   esc back",
+                            "INTRO zoom+  \xe2\x8c\xab zoom-  tab vista  esc salir",
+                            "ENTER zoom+  \xe2\x8c\xab zoom-  tab vue    esc retour",
+                            "ENTER zoom+  \xe2\x8c\xab zoom-  tab Ansicht esc zurueck"));
     nucleo_app_set_tab_handler(tab);
     nucleo_app_set_back_handler(back);
     nucleo_app_set_poll_handler(poll);
