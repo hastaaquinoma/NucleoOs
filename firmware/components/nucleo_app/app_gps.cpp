@@ -74,46 +74,102 @@ static bool poll(void)
 }
 
 // ---- views --------------------------------------------------------------------------------------
+// World map palette (RGB565 literals): deep ocean, steel-blue land, pale coastline.
+#define MAP_OCEAN 0x0866   // ~(10,30,55)
+#define MAP_LAND  0x294E   // ~(45,80,115)
+#define MAP_COAST 0xA3DD   // ~(160,195,235)
+#define MAP_GRAT  0x10A8   // ~(18,44,70)
+
+// Walk every coastline segment of the table once, invoking f(x1,y1,x2,y2) per segment.
+// The table is lon/lat PAIRS separated by 0x7FFF sentinels: it must be consumed
+// SEQUENTIALLY (value by value) - stepping two-at-a-time misaligns every pair after
+// the first sentinel and draws garbage streaks (the bug this replaces). Segments that
+// jump the antimeridian (|dlon| >= 180) are skipped so no line crosses the whole map.
+template <typename F>
+static void walk_coast(int x0, int y0, int mw, int mh, F &&f)
+{
+    const int vals = (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0]));
+    int i = 0, px = 0, py = 0;
+    float plon = 0;
+    bool pen = false;
+    while (i < vals) {
+        int16_t v = WORLD_MAP[i++];
+        if (v == 0x7FFF) { pen = false; continue; }
+        if (i >= vals) break;
+        float lon = v / 10.0f, lat = WORLD_MAP[i++] / 10.0f;
+        int x = x0 + (int)((lon + 180.0f) / 360.0f * mw);
+        int y = y0 + (int)((85.0f - lat) / 170.0f * mh);
+        if (pen && fabsf(lon - plon) < 180.0f) f(px, py, x, y);
+        px = x; py = y; plon = lon; pen = true;
+    }
+}
+
 static void view_map(int top, int h, int y0)
 {
-    int x0 = 4, y1 = top + h - 4;
-    int mw = W - 8, mh = y1 - y0 - 2;
-    // coastline: equirectangular, lon -180..180 -> x, lat 85..-85 -> y (deg x10 in the table)
-    int vals = (int)(sizeof(WORLD_MAP) / sizeof(WORLD_MAP[0]));
-    int px = 0, py = 0; bool pen = false;
-    unsigned short coast = dim_color(C_BLUE, 80);
-    for (int i = 0; i + 1 < vals; i += 2) {
-        int16_t lon10 = WORLD_MAP[i], lat10 = WORLD_MAP[i + 1];
-        if (lon10 == 0x7FFF) { pen = false; continue; }
-        int x = x0 + (int)((lon10 / 10.0 + 180.0) / 360.0 * mw);
-        int y = y0 + (int)((85.0 - lat10 / 10.0) / 170.0 * mh);
-        if (pen) d.drawLine(px, py, x, y, coast);
-        px = x; py = y; pen = true;
+    // Letterbox to the equirectangular 2:1 aspect instead of stretching to the panel.
+    int mw = W - 8;
+    int mh_avail = (top + h - 4) - y0 - 2;
+    int mh = mw / 2;                       // 360x170 deg at 2:1 ~ panel aspect
+    if (mh > mh_avail) mh = mh_avail;
+    int x0 = 4, my0 = y0 + 1 + (mh_avail - mh) / 2;
+
+    d.fillRect(x0, my0, mw, mh, MAP_OCEAN);
+    // graticule every 30 degrees
+    for (int lon = -150; lon <= 150; lon += 30) {
+        int x = x0 + (lon + 180) * mw / 360;
+        d.drawLine(x, my0, x, my0 + mh, MAP_GRAT);
     }
+    for (int lat = -60; lat <= 60; lat += 30) {
+        int y = my0 + (85 - lat) * mh / 170;
+        d.drawLine(x0, y, x0 + mw, y, MAP_GRAT);
+    }
+
+    // Land fill: even-odd scanline rule across all rings (handles islands and lakes).
+    for (int yy = my0; yy < my0 + mh; yy++) {
+        int xs[160]; int nx = 0;
+        walk_coast(x0, my0, mw, mh, [&](int x1, int y1, int x2, int y2) {
+            if ((y1 <= yy && y2 > yy) || (y2 <= yy && y1 > yy)) {
+                if (nx < 160) xs[nx++] = x1 + (yy - y1) * (x2 - x1) / (y2 - y1);
+            }
+        });
+        for (int a = 1; a < nx; a++) {          // insertion sort (nx is small per row)
+            int v = xs[a], b = a - 1;
+            while (b >= 0 && xs[b] > v) { xs[b + 1] = xs[b]; b--; }
+            xs[b + 1] = v;
+        }
+        for (int k = 0; k + 1 < nx; k += 2)
+            if (xs[k + 1] > xs[k]) d.fillRect(xs[k], yy, xs[k + 1] - xs[k] + 1, 1, MAP_LAND);
+    }
+    // Coastline outline on top of the fill.
+    walk_coast(x0, my0, mw, mh, [&](int x1, int y1, int x2, int y2) {
+        d.drawLine(x1, y1, x2, y2, MAP_COAST);
+    });
+
     nucleo_gps_state_t st;
     bool seen = nucleo_gps_get(&st);
     if (seen && st.fix) {
         int x = x0 + (int)((st.lon_deg + 180.0) / 360.0 * mw);
-        int y = y0 + (int)((85.0 - st.lat_deg) / 170.0 * mh);
-        d.drawCircle(x, y, 4, C_RED);
-        d.drawLine(x - 7, y, x - 2, y, C_RED); d.drawLine(x + 2, y, x + 7, y, C_RED);
-        d.drawLine(x, y - 7, x, y - 2, C_RED); d.drawLine(x, y + 2, x, y + 7, C_RED);
+        int y = my0 + (int)((85.0 - st.lat_deg) / 170.0 * mh);
+        d.drawCircle(x, y, 5, 0xFFFF);
+        d.fillCircle(x, y, 2, C_RED);
+        d.drawLine(x - 8, y, x - 2, y, C_RED); d.drawLine(x + 2, y, x + 8, y, C_RED);
+        d.drawLine(x, y - 8, x, y - 2, C_RED); d.drawLine(x, y + 2, x, y + 8, C_RED);
     }
-    d.setTextSize(1); d.setTextColor(FG, BG);
+    d.setTextSize(1); d.setTextColor(FG, MAP_OCEAN);
     char b[64];
     if (!seen) {
         snprintf(b, sizeof(b), "%s", TR5("Nessun segnale GNSS - modulo assente o senza cielo", "No GNSS signal - module absent or no sky view",
                                          "Sin señal GNSS: módulo ausente o sin vista del cielo", "Pas de signal GNSS", "Kein GNSS-Signal"));
-        d.setCursor(8, y0 + mh / 2); d.print(b);
+        d.setCursor(8, my0 + mh / 2); d.print(b);
     } else if (st.fix) {
         char la[28], lo[28];
         fmt_coord(st.lat_deg, true, la, sizeof(la)); fmt_coord(st.lon_deg, false, lo, sizeof(lo));
         snprintf(b, sizeof(b), "%s  %s  alt %.0f m", la, lo, (double)st.alt_m);
-        d.setCursor(8, y0 + 2); d.print(b);
+        d.setCursor(8, my0 + 2); d.print(b);
     } else {
         snprintf(b, sizeof(b), "%s (%d sats)", TR5("In attesa del fix...", "Waiting for a fix...", "Esperando el fix...", "En attente du fix", "Warte auf Fix"),
                  st.sats_view);
-        d.setCursor(8, y0 + mh / 2); d.print(b);
+        d.setCursor(8, my0 + mh / 2); d.print(b);
     }
 }
 
