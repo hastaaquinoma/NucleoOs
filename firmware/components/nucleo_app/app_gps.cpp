@@ -205,12 +205,15 @@ static void view_map(int top, int h, int y0)
     float cenlon = (seen && st.fix) ? (float)st.lon_deg : 0.0f;   // focus: your position
     float cenlat = (seen && st.fix) ? (float)st.lat_deg : 0.0f;
 
-    int mw = W - 8;
+    // Fit the FULL +-85 deg data band: width follows from the available height at the
+    // uniform deg/px scale. (The old mw=W-8 letterbox showed only +-69 deg at world
+    // zoom - Antarctica was cut off at the bottom edge, hence the visible "cut".)
     int mh_avail = (top + h - 4) - y0 - 2;
-    int mh = mw / 2;                       // 360x170 deg at 2:1 ~ panel aspect
-    if (mh > mh_avail) mh = mh_avail;
+    int mw = (int)(mh_avail * 360.0f / 170.0f);
+    if (mw > W - 8) mw = W - 8;
+    int mh = mh_avail;
     if (mh > MAP_MAXROWS) mh = MAP_MAXROWS;
-    int x0 = 4, my0 = y0 + 1 + (mh_avail - mh) / 2;
+    int x0 = (W - mw) / 2, my0 = y0 + 1 + (mh_avail - mh) / 2;
     float degpp = span / mw;               // degrees per pixel (same on both axes)
     float lat_half = degpp * mh / 2.0f;
     if (lat_half < 85.0f) {                // keep the window inside the data band
@@ -271,6 +274,25 @@ static void view_map(int top, int h, int y0)
             if (xb > xa) d.fillRect(xa, my0 + r, xb - xa + 1, 1, MAP_LAND);
         }
     }
+    // Liang-Barsky clip of a segment to the map rectangle: without it, coastline and
+    // border segments crossing the frame spill past it onto the surrounding BG
+    // (e.g. North America drawn above the frame at x4), which reads as a broken cut.
+    auto clip_seg = [&](int &lx1, int &ly1, int &lx2, int &ly2) -> bool {
+        float dx = (float)(lx2 - lx1), dy = (float)(ly2 - ly1), t0 = 0.0f, t1 = 1.0f;
+        auto cl = [&](float pp, float qq) -> bool {
+            if (pp == 0.0f) return qq >= 0.0f;
+            float r = qq / pp;
+            if (pp < 0.0f) { if (r > t1) return false; if (r > t0) t0 = r; }
+            else           { if (r < t0) return false; if (r < t1) t1 = r; }
+            return true;
+        };
+        if (!cl(-dx, (float)(lx1 - x0)) || !cl(dx, (float)(x0 + mw - 1 - lx1)) ||
+            !cl(-dy, (float)(ly1 - my0)) || !cl(dy, (float)(my0 + mh - 1 - ly1))) return false;
+        int nx1 = lx1 + (int)(dx * t0), ny1 = ly1 + (int)(dy * t0);
+        int nx2 = lx1 + (int)(dx * t1), ny2 = ly1 + (int)(dy * t1);
+        lx1 = nx1; ly1 = ny1; lx2 = nx2; ly2 = ny2;
+        return true;
+    };
     // Country borders (amber) under the coastline, from x4 in: at world zoom they
     // would only alias into noise, and the landmass shapes already read fine.
     if (span <= 90.0f) {
@@ -278,7 +300,7 @@ static void view_map(int top, int h, int y0)
                    [&](int x1, int y1, int x2, int y2) {
             if (x1 < x0 - 40 || x1 > x0 + mw + 40 || x2 < x0 - 40 || x2 > x0 + mw + 40) return;
             if (y1 < my0 - 40 || y1 > my0 + mh + 40 || y2 < my0 - 40 || y2 > my0 + mh + 40) return;
-            d.drawLine(x1, y1, x2, y2, MAP_BORDER);
+            if (clip_seg(x1, y1, x2, y2)) d.drawLine(x1, y1, x2, y2, MAP_BORDER);
         });
     }
     // Coastline outline on top of the fill.
@@ -286,8 +308,9 @@ static void view_map(int top, int h, int y0)
                [&](int x1, int y1, int x2, int y2) {
         if (x1 < x0 - 40 || x1 > x0 + mw + 40 || x2 < x0 - 40 || x2 > x0 + mw + 40) return;
         if (y1 < my0 - 40 || y1 > my0 + mh + 40 || y2 < my0 - 40 || y2 > my0 + mh + 40) return;
-        d.drawLine(x1, y1, x2, y2, MAP_COAST);
+        if (clip_seg(x1, y1, x2, y2)) d.drawLine(x1, y1, x2, y2, MAP_COAST);
     });
+    d.drawRect(x0, my0, mw, mh, dim_color(MAP_COAST, 45));   // frame: the map ends cleanly here
 
     if (seen && st.fix) {
         float dl = (float)st.lon_deg - cenlon;
